@@ -25,7 +25,7 @@ end
 
 -- Buildings added since the calls were made, and how many calls added none (the calls the engine ignored or could
 -- not place). Another source of buildings can only make `wasted` smaller. `held` of the calls were sent with upgrades off by the
--- density rule: they are expected to build nothing in a full district, so they are never counted as wasted.
+-- density or the neighbour rule: they are expected to build nothing in a full district, so they are never counted as wasted.
 function M.settle(calls : integer, buildingsBefore : integer, buildingsNow : integer, held : integer) : integer, integer
   local added = math.max(0, buildingsNow - buildingsBefore)
   if added > calls then added = calls end
@@ -33,7 +33,7 @@ function M.settle(calls : integer, buildingsBefore : integer, buildingsNow : int
 end
 
 -- Visits in a row that made calls and added nothing. Visits without calls leave it as it is (`calls` leaves out the ones
--- the density rule held back, see settle).
+-- sent with upgrades off, see settle).
 function M.nextStreak(streak : integer, calls : integer, added : integer) : integer
   if added > 0 then return 0 end
   if calls <= 0 then return streak end

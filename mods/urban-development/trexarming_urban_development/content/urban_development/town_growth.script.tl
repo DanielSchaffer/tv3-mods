@@ -2,7 +2,7 @@
 -- makeTownDevelopAtCmd(position, false, true), one building per call, so towns fill the roads that exist and add none.
 -- Pure parts: town_target.tl (the size vanilla growth would aim for), xp.tl (experience the base script drops),
 -- pace.tl, roads.tl. Settings: growth_config.tl; the on/off option is in mod.json "params" (growth_option.tl).
--- density.tl decides per call whether it may upgrade buildings.
+-- density.tl and neighbours.tl decide per call whether it may upgrade buildings.
 -- Never sends makeTownUpdateSizeCmd (it adds streets). Log prefix: TGROW.
 local config = ug_require "trexarming_urban_development::/urban_development/growth_config.tl" as TownControlConfig
 local option = ug_require "trexarming_urban_development::/urban_development/growth_option.tl" as TownControlOption
@@ -15,6 +15,7 @@ local needs = ug_require "trexarming_urban_development::/urban_development/site_
 local steering = ug_require "trexarming_urban_development::/urban_development/type_steering.tl" as TownTypeSteering
 local districts = ug_require "trexarming_urban_development::/urban_development/districts.tl" as TownDistricts
 local density = ug_require "trexarming_urban_development::/urban_development/density.tl" as TownDensity
+local neighbours = ug_require "trexarming_urban_development::/urban_development/neighbours.tl" as TownNeighbours
 local heldPlaces = ug_require "trexarming_urban_development::/urban_development/held_places.tl" as TownHeldPlaces
 local districtSeeds = ug_require "trexarming_urban_development::/urban_development/district_seeds.tl" as TownDistrictSeeds
 local reader = ug_require "trexarming_urban_development::/urban_development/transport_reader.tl" as TownTransportReader
@@ -370,6 +371,8 @@ end
 -- Returns the picks (index into `candidates`, type, whether it was aimed at a type, whether the call may upgrade buildings).
 -- With the density rule (density.tl) a pick may be held back: its call is sent with upgrades off. Such a call often does
 -- nothing, so sites are drawn by the same odds until `wanted` of them may upgrade, `most` at the most.
+-- A site where no building may rise above its neighbours (neighbours.tl) is passed over for another, and only gets a call, with
+-- upgrades off, when the visit would otherwise send fewer than `wanted`.
 local function chooseSites(ctx : StepContext, s : TownControlState, e : Engine.Entity, entry : TownControlEntry, candidates : {integer}, wanted : integer, most : integer, buildings : {Engine.Entity}, shortfall : {number}) : {TownPick}
   local centre = entity_util.getPosition(e)
   local stops : {TownStopRecord} = {}
@@ -500,20 +503,33 @@ local function chooseSites(ctx : StepContext, s : TownControlState, e : Engine.E
 
   -- The density rule: what is in reach of a site and what the site lacks for it. Levels change in place, so they are read here.
   local ruled = densityOn and #buildings >= config.DENSITY_MIN_BUILDINGS
-  local function levelOf(b : Engine.Entity) : integer
-    return (api.engine.getComponent(b, api.type.ComponentType.TOWN_BUILDING) as Engine.Component.TownBuilding).level
+  local levels : {integer : integer} = {}   -- per entry of `sites`, read once per visit
+  local function levelOf(k : integer) : integer
+    if levels[k] == nil then
+      levels[k] = (api.engine.getComponent(siteBuildings[k], api.type.ComponentType.TOWN_BUILDING) as Engine.Component.TownBuilding).level
+    end
+    return levels[k]
   end
-  local function inReach(i : integer) : {TownDensity.Building}
+  -- Raises asked for earlier in this visit are not in the levels yet: without them two calls could raise one building twice.
+  local asked : {integer : integer} = {}
+  local function levelAfter(k : integer) : integer
+    return math.min(4, levelOf(k) + (asked[k] or 0))
+  end
+  -- With `risingOnly`, without the buildings the neighbour rule keeps where they are: their needs hold nothing back.
+  local function inReach(i : integer, risingOnly : boolean) : {TownDensity.Building}
     local out : {TownDensity.Building} = {}
     local x, y = points[i].x, points[i].y
     for k, b in ipairs(sites) do
       local dx, dy = b.x - x, b.y - y
-      if dx * dx + dy * dy <= config.DENSITY_REACH_METRES ^ 2 then out[#out + 1] = { type = b.type, level = levelOf(siteBuildings[k]) } end
+      if dx * dx + dy * dy <= config.DENSITY_REACH_METRES ^ 2
+          and (not risingOnly or neighbours.mayRise(sites, levelAfter, k, config.NEIGHBOUR_METRES)) then
+        out[#out + 1] = { type = b.type, level = levelOf(k) }
+      end
     end
     return out
   end
-  local function missingAt(i : integer, reach : {TownDensity.Building}) : {string}
-    return density.missing(reach, function(need : string) : boolean
+  local function missingAt(i : integer) : {string}
+    return density.missing(inReach(i, true), function(need : string) : boolean
       if need == "stop" then return base[i].stop > config.DENSITY_STOP_SCORE end
       if need == "shops" then return nearbyCounts(i)[2] >= config.DENSITY_SHOPS end
       if need == "freight" then return supplied(i) == 1 end
@@ -522,45 +538,78 @@ local function chooseSites(ctx : StepContext, s : TownControlState, e : Engine.E
   end
 
   since = timing.ms()
-  local allowed = 0
+  local name = api.engine.util.getEntityName(e)
+  local limit = ruled and most or wanted
+  local allowed, sent = 0, 0
   local seen : {TownHeldPlaces.Place} = {}   -- what this visit learned about its places, for the list of held-back places
-  local picks = steering.choose(siteTypes, shortfall, ruled and most or wanted, math.random, weigh, function(pick : TownPick) : boolean
+  local picks = steering.choose(siteTypes, shortfall, limit + config.NEIGHBOUR_EXTRA_SITES, math.random, weigh, function(pick : TownPick) : boolean
     pick.upgrades = true
     if ruled then
-      local reach = inReach(pick.site)
-      local missing = missingAt(pick.site, reach)
+      local missing = missingAt(pick.site)
       pick.upgrades = #missing == 0
       seen[#seen + 1] = { x = points[pick.site].x, y = points[pick.site].y, type = siteTypes[pick.site], missing = missing }
-      say(density.requestLine(api.engine.util.getEntityName(e), pick.type, points[pick.site].x, points[pick.site].y, reach, missing))
+      say(density.requestLine(name, pick.type, points[pick.site].x, points[pick.site].y, inReach(pick.site, false), missing))
     end
-    if pick.upgrades then allowed = allowed + 1 end
-    return allowed >= wanted
+    if pick.upgrades then
+      local x, y = points[pick.site].x, points[pick.site].y
+      local may, target, moved = neighbours.steer(sites, levelAfter, x, y, siteTypes[pick.site], config.DENSITY_REACH_METRES, config.NEIGHBOUR_METRES, math.random)
+      if not may then
+        pick.upgrades, pick.refused = false, true
+        entry.refused = entry.refused + 1
+        say(neighbours.refusedLine(name, x, y))
+        return false
+      end
+      if moved then
+        pick.at = api.type.Vec2f.new(sites[target].x, sites[target].y)
+        entry.aimed = entry.aimed + 1
+        say(neighbours.aimedLine(name, x, y, sites[target], levelAfter(target)))
+      end
+      if target ~= nil then asked[target] = (asked[target] or 0) + 1 end
+      allowed = allowed + 1
+    end
+    sent = sent + 1
+    return allowed >= wanted or sent >= limit
   end)
   timing.slow("visit-picks", since, e)
-  for n, pick in ipairs(picks) do logChoice(ctx, e, pick, draws[n], points, near300) end
+  local out : {TownPick} = {}
+  for n, pick in ipairs(picks) do
+    if not pick.refused or sent < wanted then
+      if pick.refused then sent = sent + 1 end
+      out[#out + 1] = pick
+      logChoice(ctx, e, pick, draws[n], points, near300)
+    end
+  end
+
+  if entry.lastLevelsMs == 0 or ctx.now - entry.lastLevelsMs >= config.LOG_DAYS * dayMs() then
+    since = timing.ms()
+    entry.lastLevelsMs = ctx.now
+    local towers = neighbours.countTowers(sites, levelOf, config.NEIGHBOUR_METRES)
+    for k = 1, #sites do levelOf(k) end
+    say(neighbours.townLine(name, density.levelText(levels as {integer}), towers, entry.refused, entry.aimed))
+    timing.slow("visit-neighbours-log", since, e)
+  end
 
   -- Also at the first visit of a save without a list, so the window does not stay empty until the next line is due.
   if densityOn and (entry.heldPlaces == nil or ctx.now - entry.lastDensityMs >= config.LOG_DAYS * dayMs()) then
     since = timing.ms()
     entry.lastDensityMs = ctx.now
     if ruled then
-      local levels : {integer} = {}
-      for k, b in ipairs(siteBuildings) do levels[k] = levelOf(b) end
+      for k = 1, #sites do levelOf(k) end
       local perSite : {{string}} = {}
       seen = {}
       for i = 1, #points do
-        perSite[i] = missingAt(i, inReach(i))
+        perSite[i] = missingAt(i)
         seen[i] = { x = points[i].x, y = points[i].y, type = siteTypes[i], missing = perSite[i] }
       end
       entry.heldPlaces = ""   -- the sample replaces the list
-      say(density.townLine(api.engine.util.getEntityName(e), levels, perSite))
+      say(density.townLine(name, levels as {integer}, perSite))
     else
-      say(string.format("%s TOWN %s: exempt, %d buildings (the rule starts at %d)", density.PREFIX, api.engine.util.getEntityName(e), #buildings, config.DENSITY_MIN_BUILDINGS))
+      say(string.format("%s TOWN %s: exempt, %d buildings (the rule starts at %d)", density.PREFIX, name, #buildings, config.DENSITY_MIN_BUILDINGS))
     end
     timing.slow("visit-density-log", since, e)
   end
   entry.heldPlaces = ruled and heldPlaces.update(entry.heldPlaces, seen) or ""
-  return picks
+  return out
 end
 
 -- ---- experience ------------------------------------------------------------------------------------------------
@@ -670,16 +719,17 @@ local function visit(s : TownControlState, ctx : StepContext, e : Engine.Entity,
   local since = timing.ms()
   local candidates = candidateEdges(ctx, e, entry)
   timing.slow("visit-candidates", since, e)
-  local made, held = 0, 0
+  local made, held, noUpgrades = 0, 0, 0
   local picks = chooseSites(ctx, s, e, entry, candidates, wanted, most, buildingList, shortfall)
   for _, pick in ipairs(picks) do
-    local at = edgeMidpoint(candidates[pick.site])
+    local at = pick.at or edgeMidpoint(candidates[pick.site])
     if at ~= nil then
       if pick.steered then entry.steered = entry.steered + 1 else entry.unsteered = entry.unsteered + 1 end
       api.cmd.sendCommand(api.cmd.makeTownDevelopAtCmd(at, config.DEVELOP_STREETS, config.UPGRADE_BUILDINGS and pick.upgrades))
       restoreInitial(e, entry.landUse, town.sizeFactors as {number})   -- each call resets the initial to what is built
       made = made + 1
-      if not pick.upgrades then held = held + 1 end
+      if not pick.upgrades then noUpgrades = noUpgrades + 1 end
+      if not pick.upgrades and not pick.refused then held = held + 1 end
     end
   end
   if made == 0 then
@@ -691,7 +741,7 @@ local function visit(s : TownControlState, ctx : StepContext, e : Engine.Entity,
   entry.calls = entry.calls + made
   entry.pendingCalls = made
   entry.held = entry.held + held
-  entry.pendingHeld = held
+  entry.pendingHeld = noUpgrades
   entry.buildingsAtCall = buildingsNow
 end
 
@@ -786,7 +836,7 @@ local function runStep(state : GameScriptState<TownControlState>, now : number)
         initial = copyNumbers(town.initialLandUseCapacities as {number}), landUse = currentLandUse(town), takenAtMs = now, confirmedOff = false,
         xpPending = 0, xpCarry = 0, xpMisses = 0, seedCursor = 0, pendingCalls = 0, buildingsAtCall = 0,
         calls = 0, added = 0, empty = 0, streak = 0, noRoad = 0, lastLogMs = now, steered = 0, unsteered = 0,
-        pendingHeld = 0, held = 0, lastDensityMs = 0,
+        pendingHeld = 0, held = 0, lastDensityMs = 0, refused = 0, aimed = 0, lastLevelsMs = 0,
       }
       taken[#taken + 1] = e
     end

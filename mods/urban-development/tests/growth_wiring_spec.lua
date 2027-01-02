@@ -264,10 +264,11 @@ fake.case("wiring: a new game takes the towns over and builds without errors", f
   end
 end)
 
-fake.case("wiring: events before the first update are ignored, and the update after them starts the state", function(g)
+fake.case("wiring: events before the first running update are ignored, and that update starts the state", function(g)
   local w = setup(g, { optionOn = true, towns = { [1] = true } })
   g:addBuilding(301, { town = 1, x = 0, y = 0, type = 0 })
   g:addBuilding(302, { town = 1, x = 50, y = 0, type = 1 })
+  w.script:step(0, 0)   -- a paused update subscribes
   w.script:deliver(302, 4)
   w.script:arrive(302, 301)
   w.script:event("Towns", "addExperiencePercentage", { townEntity = 1, amount = 0.1 })
@@ -297,6 +298,7 @@ end)
 fake.case("wiring: deliveries, arrivals and experience events count for a town the mod controls", function(g)
   local w = builtTown(g, { 5, 5, 5 }, { 0, 1, 2 })
   local function pending() return w.state().towns[1].xpPending + (w.state().towns[1].xpCarry or 0) end
+  w.script:step(0, 0)   -- a paused update subscribes
   local before = pending()
   for _, send in ipairs({
     function() w.script:deliver(302, 4) end,
