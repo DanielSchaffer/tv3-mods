@@ -144,6 +144,12 @@ local M : TownControlConfig = {
   -- sends at most this many calls more, and never more than the buildings the town is short of.
   DENSITY_EXTRA_CALLS = 4,
 
+  -- Neighbours (neighbours.tl), in towns of every size: a building may be one level above the middle level of the town's buildings
+  -- within NEIGHBOUR_METRES of it. 100 m holds 31 to 46 buildings in a full district (density test run), enough for a steady middle,
+  -- and is about a block or two. A visit draws at most NEIGHBOUR_EXTRA_SITES sites more to replace the ones refused.
+  NEIGHBOUR_METRES = 100,
+  NEIGHBOUR_EXTRA_SITES = 8,
+
   -- Arguments of makeTownDevelopAtCmd(position, developStreets, upgradeBuildings). Streets stay off.
   DEVELOP_STREETS = false,
   UPGRADE_BUILDINGS = true,

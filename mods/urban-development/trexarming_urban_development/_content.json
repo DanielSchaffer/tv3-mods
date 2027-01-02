@@ -23,6 +23,7 @@
         "urban_development/held_places_window.script.tl",
         "urban_development/label_layout.tl",
         "urban_development/market.con.lua",
+        "urban_development/neighbours.tl",
         "urban_development/pace.tl",
         "urban_development/reputation_hook.script.tl",
         "urban_development/road_lock.tl",

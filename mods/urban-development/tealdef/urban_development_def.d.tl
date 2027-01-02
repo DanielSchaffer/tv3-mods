@@ -100,6 +100,8 @@ global record TownControlConfig
 	DENSITY_SHOPS : integer
 	DENSITY_DELIVERED : integer
 	DENSITY_EXTRA_CALLS : integer
+	NEIGHBOUR_METRES : number
+	NEIGHBOUR_EXTRA_SITES : integer
 	LOG_DAYS : number
 	TOP_UP_MISS_LIMIT : integer
 	SLOW_MS : number
@@ -208,9 +210,12 @@ global record TownControlEntry
 	lastLogMs : number
 	steered : integer           -- calls sent to a site whose nearest building is of a short type
 	unsteered : integer         -- calls sent without that (no short type had a site)
-	pendingHeld : integer       -- of pendingCalls, those sent with upgrades off by the density rule
+	pendingHeld : integer       -- of pendingCalls, those sent with upgrades off (density or neighbour rule)
 	held : integer              -- all calls sent with upgrades off by the density rule
 	lastDensityMs : number      -- game time of the last density line in the log
+	refused : integer           -- sites where no building may rise above its neighbours (neighbours.tl); not a missing need
+	aimed : integer             -- requests sent to a lower building beside one that may not rise
+	lastLevelsMs : number       -- game time of the last TTALL TOWN line in the log
 	heldPlaces : string         -- the places the density rule holds back (held_places.tl); nil until the first visit that looks
 end
 
@@ -415,7 +420,21 @@ global record TownPick
 	site : integer           -- index of the site
 	type : integer           -- the type drawn (1..3), 0 when the call was not aimed at a type
 	steered : boolean
-	upgrades : boolean       -- its call may upgrade buildings; set by the growth script (density.tl)
+	upgrades : boolean       -- its call may upgrade buildings; set by the growth script (density.tl, neighbours.tl)
+	refused : boolean        -- upgrades are off because of the neighbours, not the density rule
+	at : Vec2f               -- where to send the call instead of the middle of the segment; nil for the middle
+end
+
+-- PURE: how tall a building may get next to its neighbours (neighbours.tl).
+global record TownNeighbours
+	PREFIX : string
+	typical : function(sites : {TownBuildingSite}, levelOf : function(integer) : integer, k : integer, radius : number) : integer
+	mayRise : function(sites : {TownBuildingSite}, levelOf : function(integer) : integer, k : integer, radius : number) : boolean
+	steer : function(sites : {TownBuildingSite}, levelOf : function(integer) : integer, x : number, y : number, kind : integer, reach : number, radius : number, rand : function() : number) : boolean, integer, boolean
+	countTowers : function(sites : {TownBuildingSite}, levelOf : function(integer) : integer, radius : number) : integer
+	refusedLine : function(town : string, x : number, y : number) : string
+	aimedLine : function(town : string, x : number, y : number, at : TownBuildingSite, level : integer) : string
+	townLine : function(town : string, levels : string, towers : integer, refused : integer, aimed : integer) : string
 end
 
 -- PURE: what a place needs before its buildings may go up a level, and the log lines about it (density.tl).
