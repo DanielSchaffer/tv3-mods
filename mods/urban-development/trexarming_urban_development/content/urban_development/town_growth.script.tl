@@ -510,17 +510,26 @@ local function chooseSites(ctx : StepContext, s : TownControlState, e : Engine.E
     end
     return levels[k]
   end
-  local function inReach(i : integer) : {TownDensity.Building}
+  -- Raises asked for earlier in this visit are not in the levels yet: without them two calls could raise one building twice.
+  local asked : {integer : integer} = {}
+  local function levelAfter(k : integer) : integer
+    return math.min(4, levelOf(k) + (asked[k] or 0))
+  end
+  -- With `risingOnly`, without the buildings the neighbour rule keeps where they are: their needs hold nothing back.
+  local function inReach(i : integer, risingOnly : boolean) : {TownDensity.Building}
     local out : {TownDensity.Building} = {}
     local x, y = points[i].x, points[i].y
     for k, b in ipairs(sites) do
       local dx, dy = b.x - x, b.y - y
-      if dx * dx + dy * dy <= config.DENSITY_REACH_METRES ^ 2 then out[#out + 1] = { type = b.type, level = levelOf(k) } end
+      if dx * dx + dy * dy <= config.DENSITY_REACH_METRES ^ 2
+          and (not risingOnly or neighbours.mayRise(sites, levelAfter, k, config.NEIGHBOUR_METRES)) then
+        out[#out + 1] = { type = b.type, level = levelOf(k) }
+      end
     end
     return out
   end
-  local function missingAt(i : integer, reach : {TownDensity.Building}) : {string}
-    return density.missing(reach, function(need : string) : boolean
+  local function missingAt(i : integer) : {string}
+    return density.missing(inReach(i, true), function(need : string) : boolean
       if need == "stop" then return base[i].stop > config.DENSITY_STOP_SCORE end
       if need == "shops" then return nearbyCounts(i)[2] >= config.DENSITY_SHOPS end
       if need == "freight" then return supplied(i) == 1 end
@@ -532,20 +541,14 @@ local function chooseSites(ctx : StepContext, s : TownControlState, e : Engine.E
   local name = api.engine.util.getEntityName(e)
   local limit = ruled and most or wanted
   local allowed, sent = 0, 0
-  -- Raises asked for earlier in this visit are not in the levels yet: without them two calls could raise one building twice.
-  local asked : {integer : integer} = {}
-  local function levelAfter(k : integer) : integer
-    return math.min(4, levelOf(k) + (asked[k] or 0))
-  end
   local seen : {TownHeldPlaces.Place} = {}   -- what this visit learned about its places, for the list of held-back places
   local picks = steering.choose(siteTypes, shortfall, limit + config.NEIGHBOUR_EXTRA_SITES, math.random, weigh, function(pick : TownPick) : boolean
     pick.upgrades = true
     if ruled then
-      local reach = inReach(pick.site)
-      local missing = missingAt(pick.site, reach)
+      local missing = missingAt(pick.site)
       pick.upgrades = #missing == 0
       seen[#seen + 1] = { x = points[pick.site].x, y = points[pick.site].y, type = siteTypes[pick.site], missing = missing }
-      say(density.requestLine(name, pick.type, points[pick.site].x, points[pick.site].y, reach, missing))
+      say(density.requestLine(name, pick.type, points[pick.site].x, points[pick.site].y, inReach(pick.site, false), missing))
     end
     if pick.upgrades then
       local x, y = points[pick.site].x, points[pick.site].y
@@ -595,7 +598,7 @@ local function chooseSites(ctx : StepContext, s : TownControlState, e : Engine.E
       local perSite : {{string}} = {}
       seen = {}
       for i = 1, #points do
-        perSite[i] = missingAt(i, inReach(i))
+        perSite[i] = missingAt(i)
         seen[i] = { x = points[i].x, y = points[i].y, type = siteTypes[i], missing = perSite[i] }
       end
       entry.heldPlaces = ""   -- the sample replaces the list

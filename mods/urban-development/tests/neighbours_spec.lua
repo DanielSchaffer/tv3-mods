@@ -73,7 +73,7 @@ local function town(g, roads, homes, change)
   for i, h in ipairs(homes) do g:addBuilding(300 + i, { town = 1, x = h[1], y = 0, type = 0, level = h[2] }) end
   g:addSavedScript("trexarming_urban_development::/urban_development/depots.gs", function() return {} end)
   local target = (change or {}).landUse or { 11, 5, 5 }
-  local s = g:start("urban_development/town_growth.script.tl", { version = 1, usageMs = 1e9, towns = { [1] = {
+  local s = g:start("urban_development/town_growth.script.tl", { version = 1, usageMs = 1e9, stops = (change or {}).stops or {}, towns = { [1] = {
     landUse = target, initial = target, takenAtMs = 0, confirmedOff = true, lastMs = 0, lastLogMs = 1e9 } } })
   s:step(10000)
   return s.state.value.towns[1], g:sentOf("develop")
@@ -113,6 +113,17 @@ fake.case("neighbours wiring: one visit does not ask twice for the same building
   local raising = 0
   for _, c in ipairs(sent) do if c.upgrades then raising = raising + 1 end end
   eq(#sent, 2); eq(raising, 1)
+end)
+
+fake.case("neighbours wiring: a tall home's needs do not hold back the low homes beside it", function(g)
+  -- 120 buildings, so the density rule is on; there is a stop but there are no shops.
+  local homes = { { 20, 2 }, { 0, 1 }, { 10, 1 }, { 30, 1 }, { 40, 1 }, { 50, 1 } }
+  for i = 1, 114 do homes[#homes + 1] = { 9000 + i, 1 } end
+  local stop = { x = 20, y = 10, working = true, room = 1, share = 0, classifiedMs = 0, sampledMs = 0 }
+  local entry, sent = town(g, { 20 }, homes, { landUse = { 11, 5, 5 }, stops = { [50] = stop } })
+  ok(#sent > 0)
+  for _, c in ipairs(sent) do eq(c.upgrades, true); ok(c.x ~= 20, "sent to a low home") end
+  ok(entry.aimed > 0); eq(entry.held, 0); eq(entry.heldPlaces, "")
 end)
 
 test("neighbours: the radius reaches beyond what a request can hit", function()

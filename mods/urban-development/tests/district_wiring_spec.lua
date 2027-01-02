@@ -24,7 +24,10 @@ local function setup(g, opts)
     [302] = { x = 50, type = 0, level = 2, file = HOUSE },
     [303] = { x = opts.industryInside and -200 or -900, type = 2, level = 1, file = FACTORY },
   }
-  for e, b in pairs(opts.change or {}) do for k, v in pairs(b) do buildings[e][k] = v end end
+  for e, b in pairs(opts.change or {}) do
+    buildings[e] = buildings[e] or {}
+    for k, v in pairs(b) do buildings[e][k] = v end
+  end
   for i = 1, opts.extraHomes or 0 do   -- far away, only to make the town bigger
     buildings[500 + i] = { x = 9000, type = 0, level = 1, file = HOUSE }
   end
@@ -143,6 +146,9 @@ end)
 local SHORT_OF_HOMES, SHORT_OF_SHOPS = { 10, 5, 5 }, { 5, 10, 5 }
 local STOP = { [50] = { x = 100, y = 10, working = true, room = 1, share = 0, classifiedMs = 0, sampledMs = 0 } }
 
+-- Two more level 2 homes within 100 m of 302 and out of a request's reach, so that the neighbour rule lets it rise.
+local TALL = { [304] = { x = -20, type = 0, level = 2, file = HOUSE }, [305] = { x = -30, type = 0, level = 2, file = HOUSE } }
+
 -- Runs some visits and returns the fake world and, per segment x, the upgrade argument its requests had ("mixed" if it changed).
 local function upgradesAt(g, opts)
   opts.extraHomes = opts.extraHomes or 100
@@ -159,18 +165,18 @@ local function upgradesAt(g, opts)
 end
 
 fake.case("density wiring: without a stop homes are held back, still get requests, and the town is not seen as stalled", function(g)
-  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES })
+  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, change = TALL })
   eq(by[100], false); eq(by[50], false)
   ok(w.logged("TDENSITY REQUEST Bootle homes at (100,10): in reach homes L1=1 L2=0 L3=0 L4=0; HELD BACK, missing stop"))
   ok(w.logged("TDENSITY REQUEST Bootle homes at (50,10): in reach homes L1=0 L2=1 L3=0 L4=0; HELD BACK, missing stop+shops"))
-  ok(w.logged("TDENSITY TOWN Bootle: buildings L1=102 L2=1 L3=0 L4=0; 3 of 3 sites held back, missing stop=2 shops=1 market=0 freight=1 depot=0"))
+  ok(w.logged("TDENSITY TOWN Bootle: buildings L1=102 L2=3 L3=0 L4=0; 3 of 3 sites held back, missing stop=2 shops=1 market=0 freight=1 depot=0"))
   local entry = w.state().towns[TOWN]
   ok(entry.held > 0); eq(entry.held, entry.calls)
   eq(entry.empty, 0); eq(entry.streak, 0)
 end)
 
 fake.case("density wiring: a stop with room frees level 2; level 3 also needs shops", function(g)
-  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, stops = STOP })
+  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, stops = STOP, change = TALL })
   eq(by[100], true); eq(by[50], false)
   ok(w.logged("at (100,10): in reach homes L1=1 L2=0 L3=0 L4=0; upgrades ALLOWED"))
   ok(w.logged("HELD BACK, missing shops"))
@@ -185,7 +191,7 @@ end
 
 fake.case("density wiring: held-back places are saved for the window, sampled ones too", function(g)
   -- One visit: a later sample may pick other sites, and replaces the list.
-  local w = setup(g, { landUse = SHORT_OF_HOMES, extraHomes = 100, industryInside = true })
+  local w = setup(g, { landUse = SHORT_OF_HOMES, extraHomes = 100, industryInside = true, change = TALL })
   w.step()
   local by = heldAt(w)
   eq(by[100], "stop"); eq(by[50], "stop+shops")
@@ -193,7 +199,7 @@ fake.case("density wiring: held-back places are saved for the window, sampled on
 end)
 
 fake.case("density wiring: a freed place leaves the list of held-back places", function(g)
-  local by = heldAt((upgradesAt(g, { landUse = SHORT_OF_HOMES, stops = STOP })))
+  local by = heldAt((upgradesAt(g, { landUse = SHORT_OF_HOMES, stops = STOP, change = TALL })))
   eq(by[100], nil); eq(by[50], "shops")
 end)
 
