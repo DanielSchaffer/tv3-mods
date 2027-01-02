@@ -497,6 +497,7 @@ end
 global record ApiGui
 	camera : ApiGuiCamera
 	game : ApiGuiGame
+	genericRep : ApiResGenericRep
 end
 
 global record Api

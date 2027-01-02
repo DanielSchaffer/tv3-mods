@@ -478,6 +478,33 @@ global record TownDistrictSeeds
 	follow : function(s : TownControlState, now : number, restoreTargets : function(integer)) : boolean
 end
 
+-- The stalled town alert (stalled_town.script.tl): why one town has stopped growing.
+global record StalledTownParam
+	enum Cause
+		"density"
+		"road"
+	end
+	cause : Cause
+	missing : {string} | nil   -- for "density": names of what the town waits for
+end
+
+-- What the alert's scripts get: the town, and why it stopped.
+global record StalledTownParams
+	entities : {EntityUtil.EntityAndRevision}
+	param : StalledTownParam
+end
+
+global record StalledTownSimParams
+	townName : string
+end
+
+-- TEMPORARY, remove with stalled_alert_trial.script.tl.
+global record StalledAlertTrialState
+	startMs : number
+	done : integer            -- steps done
+	towns : {Engine.Entity}
+end
+
 global record TownReputationHook
   record ScriptRef
     fileName : string
