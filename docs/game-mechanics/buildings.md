@@ -71,7 +71,7 @@ Target capacities are tables `[type 1..3][level 1..4]`, and the level mix is ste
 The bullets below are also **game**, one town, one run, unless marked.
 
 - With `false`, no building gained a level or capacity. While one half of the town had only `false` requests and the other only `true`, the `false` half kept its building count, capacity and level counts.
-- Upgrades land next to the requested point: 0 to 25 m away, median 2 m, none in the other half of the town. So density can be controlled almost per building.
+- Upgrades land next to the requested point: 0 to 25 m away, median 2 m, none in the other half of the town. Of 16 such upgrades in one town, 12 were within 5 m of the requested building and 4 were another building 18 to 25 m away (**game**). So density can be controlled almost per building.
 - A raise is a level up or more capacity at the same level (level 3 buildings doubled theirs). A level up does not always add capacity: it stayed the same or, once, halved (36 to 18).
 - New buildings cannot be placed that precisely, with either setting: 65 to 269 m away (median 129 m with `true`, 143 m with `false`), 3 of 20 in the other half. All were level 1.
 - The wanted target held while the script re-sent it just before and after each request. Whether the game keeps it without that was not tested.
