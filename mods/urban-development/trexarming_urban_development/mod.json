@@ -40,7 +40,7 @@
         }
     ],
     "postRunScript": {
-        "fileName": ""
+        "fileName": "trexarming_urban_development::/urban_development/road_flag.script@postRunFn"
     },
     "preRunScript": {
         "fileName": ""
