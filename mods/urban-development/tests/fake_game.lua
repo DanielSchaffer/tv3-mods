@@ -97,12 +97,15 @@ end
 
 -- A script's saved state. Before the first save it is an empty table, not nil. [game] docs/api/game-script-lifecycle.md
 -- get and set copy: the copies of a script module are separate Lua states that share it. [inferred]
+-- A script gets only the event names it subscribed to (s:event). [files] docs/api/events.md, "Subscriptions"
 local function newState(value)
   local state = strict("state", {
     get = function(self) return copy(self.value) end,
     set = function(self, v) self.value = copy(v) end,
-    subscribeToEvent = function() end,
+    subscribeToEvent = function(self, name) self.subscriptions[name] = true end,
+    hasEventSubscriptions = function(self) return next(self.subscriptions) ~= nil end,
   })
+  state.subscriptions = {}
   state.value = value or {}   -- after strict(): any field of a saved state may be absent
   return state
 end
@@ -614,10 +617,16 @@ local function makeModules(g)
     return 1, experience / g.expBaseTownLevel, 0, g.expBaseTownLevel
   end
 
-  -- The base towns script: makes its state in a new game [files]; what it does to the towns is left out.
+  -- The base towns script: subscribes and makes its state in a new game [files]; what it does to the towns is left out.
   local base = {
     update = function(_, state, dt)
       g.baseCalls[#g.baseCalls + 1] = "update " .. dt
+      if not state:hasEventSubscriptions() then
+        for _, name in ipairs({ "onPreBuildProposal", "startMarketingCampaign", "decreaseReputation", "setTownRatingSensitivity",
+            "resetTownRatingSensitivity", "OnModifyPathfinding", "OnCalcTicketPrice", "addTowns", "removeTowns" }) do
+          state:subscribeToEvent(name)
+        end
+      end
       if next(state:get()) == nil then
         local s = { townStates = {}, townEntity2index = {} }
         for _, e in ipairs(sortedKeys(g.entities)) do
@@ -787,7 +796,11 @@ function World:start(file, state)
     g.now, g.updateCount = g.now + ms, g.updateCount + 1
     return self.script.update({}, self.state, dt or 1)
   end
-  function s:event(id, name, param) return self.script.handleEvent({}, self.state, "", id, name, param) end
+  -- An event the script has not subscribed to would never arrive in the game, so sending one fails the spec.
+  function s:event(id, name, param)
+    if not self.state.subscriptions[name] then error(file .. " has not subscribed to " .. name, 2) end
+    return self.script.handleEvent({}, self.state, "", id, name, param)
+  end
   -- Delivers one item. The event has no other fields than these: `distance` is declared, but absent. [game]
   local nextItem = 80000
   function s:deliver(to, cargoType)

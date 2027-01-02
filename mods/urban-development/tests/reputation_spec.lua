@@ -17,6 +17,7 @@ local function scenario(name, fn, newGame)
     end
     local s = g:start(SCRIPT, not newGame and g.townsState or nil)
     w.script = s
+    eq(s:step(0, 0), "base result")   -- the start-up: a paused update, in which the base subscribes
     function w.steps(n) for _ = 1, n do eq(s:step(200, 200), "base result") end end
     function w.event(id, name_, param) return s:event(id, name_, param) end
     function w.town(e) return s.state.value.townStates[s.state.value.townEntity2index[e]] end
@@ -121,7 +122,7 @@ end)
 
 scenario("every event reaches the base and its result is passed on", function(w, g)
   eq(w.event("SimPersonSystem", "OnModifyPathfinding", {}), "base result")
-  eq(g.baseCalls[1], "SimPersonSystem/OnModifyPathfinding")
+  eq(g.baseCalls[2], "SimPersonSystem/OnModifyPathfinding")
   eq(w.script:step(0, 0), "base result")
   eq(w.town(1).lastApplyTime, 0)
 end)
@@ -135,12 +136,12 @@ scenario("a new game runs without errors, and its towns are handled once the gro
   ok(w.town(1).lastApplyTime > 0)
 end, true)
 
-scenario("events before the first update only reach the base", function(w, g)
+scenario("events before the first running update only reach the base", function(w, g)
   penalty(w, 1, 0.3)
   w.event("Towns", "startMarketingCampaign", { entity = 1, marketingParams = { durationMs = 1 } })
   w.event("apply_command", "onPreBuildProposal", { { [1] = { impact = 0.1 } }, {}, {}, true })
-  eq(#g.baseCalls, 3)
-  eq(next(w.script.state.value), nil)
+  eq(#g.baseCalls, 4)   -- the start-up's update and the three events
+  eq(w.town(1).lastApplyTime, nil)
   w.steps(1)
   eq(w.town(1).eventFactors.score, 1)
 end, true)

@@ -38,6 +38,10 @@ end
 
 Base loans require `id == "Loan"` **and** `name == "Obtain"|"Repay"`.
 
+`handleEvent` gets an event only when the script has subscribed to its name, or to every event with `subscribeToAllEvents`. **files** (`gamescript.d.tl` and the base scripts, which subscribe before they handle an event). That a subscriber gets the event is tested in game ([game-script-lifecycle.md](game-script-lifecycle.md#mod-game-scripts-that-handle-events)); that a script which did not subscribe gets nothing is not.
+
+The base towns script subscribes in `update`, when it has no subscriptions, to `onPreBuildProposal`, `startMarketingCampaign`, `decreaseReputation`, `setTownRatingSensitivity`, `resetTownRatingSensitivity`, `OnModifyPathfinding`, `OnCalcTicketPrice`, `addTowns` and `removeTowns`. **files** (`towns.script.tl`)
+
 ## Mod naming
 
 Event **names are global** across all game scripts. Reusing base names (`Obtain`, `Repay`, `add`, …) can cause duplicate delivery or confusing subscriptions. Use a mod-specific prefix on `name` and a dedicated `id` checked in `handleEvent`.
