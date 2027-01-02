@@ -70,6 +70,25 @@ fake.case("roads: a street the player makes a country road later is locked at th
   ok(g:logged("locked 1 country road sections"))
 end)
 
+fake.case("roads: a street made a country road under the same id is locked at the next visit", function(g)
+  g.keepEdgeIds = true
+  local w = setup(g)
+  w.step(4)
+  g:changeEdge(102, { roadTemplate = "country" })
+  w.step(3)
+  eq(w.locked(102), true)
+  eq(#g:sentOf("road"), 3)
+end)
+
+fake.case("roads: a locked section that keeps its id is not counted as unlocked", function(g)
+  g.keepEdgeIds = true
+  local w = setup(g)
+  w.step(9)
+  ok(g:logged("locked 0 country road sections, 0 others unlocked"))
+  for _, line in ipairs(g.log) do eq(line:match("[1-9]%d* others unlocked"), nil) end
+  eq(#g:sentOf("road"), 2)
+end)
+
 fake.case("roads: a locked section made a street and a country road again is locked again", function(g)
   local w = setup(g)
   w.step(3)

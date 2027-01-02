@@ -1,17 +1,27 @@
 -- ENGINE: locks the map's plain country roads around a town, so the town developer does not turn them into town streets
 -- (BaseEdge.roadDevelopmentLocked), and takes those locks off again. The lock is set without player ownership, which is
 -- what the game's Locking Tool adds and what brings upkeep. A script changes a road by building it anew, so the segment
--- gets a new entity; its two nodes stay, and `locks` records the segments by them: true for one the mod locked, false
+-- gets a new entity, whose id may be an old one again (seen for buildings, not tried for roads); its two nodes stay, and
+-- `locks` records the segments by them: true for one the mod locked, false
 -- for one of those that the player unlocked, which is never locked again.
 -- Only templates that are both `country` and `simBuildable` count: highways, tram track and the bus lane and barrier
 -- roads are `country` only. And only sections that are nobody's are touched: not the player's roads (the Locking Tool's
 -- among them), not roads that belong to a construction, and not roads already locked.
 local M : TownRoadLock = {}
 
--- What each segment around a town was at the town's last visit: "unlocked" (a plain country road that is left
--- unlocked), "owned" (one the player owns) or "" (anything else). A cache, by town: a changed road is a new entity, so
--- a visit reads only the segments that are not in it.
-local known : {Engine.Entity : {Engine.Entity : string}} = {}
+local record Seen
+  revision : string
+  what : string   -- "unlocked" (a plain country road that is left unlocked), "owned" (by the player) or "" (anything else)
+end
+
+-- What each segment around a town was at the town's last visit. A cache, by town: a visit reads only the segments that
+-- are not in it or whose revision changed, which also covers an id used again.
+local known : {Engine.Entity : {Engine.Entity : Seen}} = {}
+
+local function revisionOf(edge : Engine.Entity) : string
+  local num = api.engine.getRevision(edge).num
+  return num[1] .. ":" .. num[2] .. ":" .. num[3]
+end
 
 local function nodeKey(base : Engine.Component.BaseEdge) : string
   local a, b = base.node0 as integer, base.node1 as integer
@@ -50,7 +60,7 @@ local function plainCountry(template : string) : boolean
   return t.country and t.simBuildable
 end
 
--- What a segment is (see `known`), or "new" for one to lock. Brings its record up to date.
+-- What a segment is (see `Seen`), or "new" for one to lock. Brings its record up to date.
 local function look(edge : Engine.Entity, locks : {string : boolean}) : string
   if api.engine.getComponent(edge, api.type.ComponentType.BASE_EDGE_STREET) == nil then return "" end
   local base = baseOf(edge)
@@ -71,21 +81,23 @@ end
 -- they are recorded and before the first is sent, so a lock can always be taken off again.
 -- Returns how many were sent, how many others are unlocked, how many the player owns, and the first error.
 function M.lock(town : Engine.Entity, x : number, y : number, radius : number, locks : {string : boolean}, save : function()) : integer, integer, integer, string
-  local before, now = known[town] or {}, {} as {Engine.Entity : string}
+  local before, now = known[town] or {}, {} as {Engine.Entity : Seen}
   local edges : {Engine.Entity} = {}
   local unlocked, players = 0, 0
   for _, edge in ipairs(api.engine.util.octree.findEntitiesInCircle(api.type.Vec2f.new(x, y), radius, api.type.ComponentType.BASE_EDGE)) do
-    local what = before[edge] or look(edge, locks)
+    local revision, seen = revisionOf(edge), before[edge]
+    local what = seen ~= nil and seen.revision == revision and seen.what or look(edge, locks)
     if what == "new" then
       locks[nodeKey(baseOf(edge))] = true
-      edges[#edges + 1] = edge
-      what = "unlocked"   -- what it still is at the next visit if the game refuses the lock
-    elseif what == "unlocked" then
-      unlocked = unlocked + 1
-    elseif what == "owned" then
-      players = players + 1
+      edges[#edges + 1] = edge   -- not cached: the next visit reads what the lock made of it
+    else
+      if what == "unlocked" then
+        unlocked = unlocked + 1
+      elseif what == "owned" then
+        players = players + 1
+      end
+      now[edge] = { revision = revision, what = what }
     end
-    now[edge] = what
   end
   known[town] = now
   if #edges == 0 then return 0, unlocked, players, nil end
@@ -97,6 +109,7 @@ function M.lock(town : Engine.Entity, x : number, y : number, radius : number, l
       sent = sent + 1
     else
       locks[nodeKey(baseOf(edge))] = nil
+      now[edge] = { revision = revisionOf(edge), what = "unlocked" }   -- not tried again until the save is loaded
       failure = failure or tostring(err)
     end
   end

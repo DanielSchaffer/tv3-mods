@@ -201,15 +201,28 @@ function World:edgeAt(node)
   end
 end
 
--- The player changes the segment at the node `node` with a road tool: the same segment with `changes` to its BaseEdge, as
--- a new entity between the same nodes. [inferred]
+-- The segment `old` is built anew between the same nodes: as a new entity [inferred], or, with `keepEdgeIds` set, under
+-- the same id (ids are reused, seen for buildings) [inferred for roads]. A kept id gets a new revision. [files]
+-- engine.d.tl "Keeps track of modifications to entities", not tried in game for roads. Returns the segment's components.
+function World:rebuildEdge(old)
+  local components, id = self.entities[old], old
+  if not self.keepEdgeIds then
+    self.entities[old] = nil
+    self.nextEdge = self.nextEdge + 1
+    id = self.nextEdge
+    self.entities[id] = components
+  end
+  self.revisions[id] = (self.revisions[id] or 0) + 1
+  return components
+end
+
+-- The player changes the segment at the node `node` with a road tool: the same segment with `changes` to its BaseEdge.
+-- [inferred]
 function World:changeEdge(node, changes)
   for id, c in pairs(self.entities) do
     if c.BASE_EDGE and c.BASE_EDGE.node0 == node then
       for k, v in pairs(changes) do c.BASE_EDGE[k] = v end
-      self.entities[id] = nil
-      self.nextEdge = self.nextEdge + 1
-      self.entities[self.nextEdge] = c
+      self:rebuildEdge(id)
       return
     end
   end
@@ -315,15 +328,11 @@ local function makeApi(g)
     initial = function(c) g.entities[c.e].TOWN.initialLandUseCapacities = copy(c.v) end,
     modifiers = function(c) g.entities[c.e].STOCK_LIST.modifiers = { productivity = c.value } end,
     stockAmount = function(c) g.entities[c.e].stockCounts[c.index] = c.n end,
-    -- The segment is built anew: a new entity between the same nodes, not player owned. [inferred]
+    -- The segment is built anew (see rebuildEdge), not player owned. [inferred]
     road = function(c)
       local sp = c.p.streetProposal
       for i, old in ipairs(sp.edgesToRemove) do
-        local components = g.entities[old]
-        g.entities[old] = nil
-        g.nextEdge = g.nextEdge + 1
-        components.BASE_EDGE = copy(sp.edgesToAdd[i].comp)
-        g.entities[g.nextEdge] = components
+        g:rebuildEdge(old).BASE_EDGE = copy(sp.edgesToAdd[i].comp)
       end
     end,
     -- The construction stays and gets the other file; the building gets its type and level. [game] docs/api/builder-proposals.md
@@ -405,6 +414,11 @@ local function makeApi(g)
     },
     engine = {
       getComponent = componentCopy,
+      -- Declared as num, three integers. [files] engine.d.tl. Which one changes is not recorded.
+      getRevision = function(e)
+        if g.entities[e] == nil then unrecorded("getRevision for a removed entity") end
+        return { num = { 1 + (g.revisions[e] or 0), 0, 0 } }
+      end,
       entityExists = function(e) return g.entities[e] ~= nil end,
       -- Only the types our scripts loop over. The game refuses PERSON_CAPACITY [game] and LINE [inferred: seen through
       -- getEntitiesWithComponent, docs/api/transport-signals.md]. An error in `fn` is logged, and the caller only gets
@@ -800,7 +814,7 @@ function M.new()
     entities = {}, scripts = {}, sent = {}, log = {}, searches = {}, usageReads = 0, baseCalls = {}, now = 0, updateCount = 0,
     balance = 1000, modParams = { [""] = {}, [OUR_MOD] = {} }, constructions = {}, lineProblems = {},
     cargoIds = strict("cargo type", {}), expBaseTownLevel = 1000,
-    noiseRating = 1, deliveryLevel = 3, severed = {}, refuseProposals = false, edgeConstructions = {}, nextEdge = 70000,
+    noiseRating = 1, deliveryLevel = 3, severed = {}, refuseProposals = false, edgeConstructions = {}, nextEdge = 70000, revisions = {},
     refuse = function() return false end,   -- (kind, entity, active): whether a command throws
     uiStates = {}, stateIndex = 0,
   }, World)

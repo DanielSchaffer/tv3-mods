@@ -33,6 +33,10 @@ end
 global record Engine
 	type Entity = integer
 
+	record Revision
+		num : {integer, integer, integer}
+	end
+
 	record Component
 		record Town
 			developmentActive : boolean
@@ -406,6 +410,7 @@ global record ApiEngine
 	system : ApiEngineSystem
 	config : ApiEngineConfig
 	getComponent : function(Engine.Entity, integer) : any
+	getRevision : function(Engine.Entity) : Engine.Revision
 	entityExists : function(Engine.Entity) : boolean
 	forEachEntityWithComponent : function(function(Engine.Entity), integer)
 	getEntitiesWithComponent : function(integer) : {Engine.Entity}
