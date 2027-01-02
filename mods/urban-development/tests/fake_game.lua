@@ -97,7 +97,7 @@ end
 
 -- A script's saved state. Before the first save it is an empty table, not nil. [game] docs/api/game-script-lifecycle.md
 -- get and set copy: the copies of a script module are separate Lua states that share it. [inferred]
--- A script gets only the event names it subscribed to (s:event). [files] docs/api/events.md, "Subscriptions"
+-- Apart from lifecycle events (id ""), a script gets only the event names it subscribed to (s:event). [files] docs/api/events.md, "Subscriptions"
 local function newState(value)
   local state = strict("state", {
     get = function(self) return copy(self.value) end,
@@ -798,7 +798,7 @@ function World:start(file, state)
   end
   -- An event the script has not subscribed to would never arrive in the game, so sending one fails the spec.
   function s:event(id, name, param)
-    if not self.state.subscriptions[name] then error(file .. " has not subscribed to " .. name, 2) end
+    if id ~= "" and not self.state.subscriptions[name] then error(file .. " has not subscribed to " .. name, 2) end
     return self.script.handleEvent({}, self.state, "", id, name, param)
   end
   -- Delivers one item. The event has no other fields than these: `distance` is declared, but absent. [game]

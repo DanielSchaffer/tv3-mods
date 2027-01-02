@@ -38,7 +38,9 @@ end
 
 Base loans require `id == "Loan"` **and** `name == "Obtain"|"Repay"`.
 
-`handleEvent` gets an event only when the script has subscribed to its name, or to every event with `subscribeToAllEvents`. **files** (`gamescript.d.tl` and the base scripts, which subscribe before they handle an event). That a subscriber gets the event is tested in game ([game-script-lifecycle.md](game-script-lifecycle.md#mod-game-scripts-that-handle-events)); that a script which did not subscribe gets nothing is not.
+Lifecycle events (`id == ""`, such as `initNewGame` and `handleLegacy`) arrive without a subscription. **files**, not tested in game (`terrain/reforestation.script.tl` handles both and never subscribes; `loan.script.tl` subscribes only to `Obtain` and `Repay` and handles both too).
+
+For any other event, `handleEvent` gets it only when the script has subscribed to its name, or to every event with `subscribeToAllEvents`. **files** (`gamescript.d.tl` and the base scripts, which subscribe to the names they handle). That a subscriber gets the event is tested in game ([game-script-lifecycle.md](game-script-lifecycle.md#mod-game-scripts-that-handle-events)); that a script which did not subscribe gets nothing is not.
 
 The base towns script subscribes in `update`, when it has no subscriptions, to `onPreBuildProposal`, `startMarketingCampaign`, `decreaseReputation`, `setTownRatingSensitivity`, `resetTownRatingSensitivity`, `OnModifyPathfinding`, `OnCalcTicketPrice`, `addTowns` and `removeTowns`. **files** (`towns.script.tl`)
 

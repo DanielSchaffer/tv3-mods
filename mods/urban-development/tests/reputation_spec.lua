@@ -50,6 +50,7 @@ scenario("towns not under growth control are left to the base", function(w, g)
   for _, e in ipairs({ 2, 3 }) do
     eq(w.town(e).eventFactors.score, 1)
     eq(w.town(e).lastApplyTime, 0)
+    eq(w.town(e).eventFactors.marketingParams.durationMs, 0)   -- no campaign was applied
   end
   eq(#g.sent, 0)
 end)
