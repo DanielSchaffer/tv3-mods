@@ -231,10 +231,55 @@ global record Notification
 	type : string
 	params : table
 	autoDismissDuration : integer
+	simParams : any
+end
+
+global record NotificationGuiData
+	title : string
+	description : string
+	icon : string
+	wouldClick : function() : boolean
+	onClick : function(stack : boolean) : boolean
+	soundOnMount : {string}
+end
+
+global record NotificationType<T>
+	useDataState : function(T, any) : NotificationGuiData
+end
+
+global record NotificationSimType<T>
+	updateData : function(T, any) : any
+end
+
+global record PersistentNotifications
+	record EntitiesAndParam
+		entities : {EntityUtil.EntityAndRevision}
+		param : any
+		compareState : any
+	end
+	entitiesAndParam : {PersistentNotifications.EntitiesAndParam}
+	type : string
+end
+
+global record NotificationsState
+	record Entry
+		notification : Notification
+		dismissed : boolean
+		expired : boolean
+	end
+	notifications : {integer : NotificationsState.Entry}
+	history : {integer}
+end
+
+global record TownSFX
+	Decline : {string}
 end
 
 global record NotificationUtil
 	defaultAutoDismissDurationMs : integer
+	externalGetNotificationsState : function() : NotificationsState
+	makeDefaultWouldClick : function({EntityUtil.EntityAndRevision}) : function() : boolean
+	makeDefaultOnClick : function({EntityUtil.EntityAndRevision}) : function(boolean) : boolean
 end
 
 global record GameScript<T>
@@ -274,7 +319,13 @@ end
 
 global record EntityUtil
 	getPosition : function(Engine.Entity) : Vec2f
+	record EntityAndRevision
+		entity : Engine.Entity
+	end
 	makeEntityAndRevision : function(Engine.Entity) : table
+	makeEntityAndRevision0 : function(Engine.Entity) : EntityUtil.EntityAndRevision | nil
+	entityChanged0 : function(EntityUtil.EntityAndRevision) : boolean
+	getEntityName : function(Engine.Entity) : string
 end
 
 global record TownUtil

@@ -23,6 +23,19 @@ Adds a small bar graph under each town's floating label: three bars side by side
 
 In a town the mod controls, development is off, so the base level card would hide the level progress bar and say "Town Development Inactive". `town_card.res.lua` replaces the card (`town_eow.TownLevelPlugin`): for a town in the growth script's saved list with development off it shows the bar and "Growth Managed by Urban Development" (`town_card.script.tl`, a copy of the base widget, styled by `town_card.css.lua`); every other town gets the base card. Only one mod can replace the card; the last by `order` wins. Not tested in game.
 
+## Stalled town alert
+
+`stalled_town.*` is the mod's own notification type: an alert in the game's alert row that says a town has stopped growing and why. Its `param` is `{ cause, missing }`: `"density"` with the names of what is missing, or `"road"`. It is sent as a persistent notification with the town and the cause as `compareState` ([how those work](../api/notifications.md#persistent-notifications-updatepersistent)). Not tested in game.
+
+Nothing in the growth control sends it yet. **Temporary, for in-game checks only:** `stalled_alert_trial.*` shows it for the map's first two towns on a fixed timetable, once per save, whether or not a town has stalled and with the growth option on or off. It prints lines that start with `STALL`, with what the game has stored. Times are seconds of game time after the first unpaused update, the same as real seconds at normal speed:
+
+| Second | Step |
+|---|---|
+| 5 | Both alerts are raised, one per cause |
+| 15 | One of the game's own alerts ("Town Rating Decreasing", first town) is sent for 10 s |
+| 40 | The first town's missing items change; no new alert is expected |
+| 75 | Both alerts are cleared |
+
 ## Layout and tests
 
 `content/urban_development/`: `config.tl`, `demand.tl`, `bars.tl` and `label_layout.tl` are pure (no engine globals and no `require`, checked by `purity_spec.lua`, which also checks that every module load uses a `.lua`/`.tl` path to a file that exists); `town_label.script.tl` is the only engine-facing script of the label. `town_label.res.lua` (the resource) and `town_label.css.lua` (the styles) stay Lua: the game reads those as `data()` files. Types are in `mods/urban-development/tealdef/urban_development_def.d.tl`. `tools/test.sh lua5.2` runs the specs (also `lua5.1`, `luajit`); `tools/typecheck.sh` type-checks. See [../api/teal.md](../api/teal.md).

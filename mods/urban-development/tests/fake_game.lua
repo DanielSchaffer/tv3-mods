@@ -15,6 +15,7 @@
 local M = {}
 
 local OUR_MOD = "trexarming_urban_development"
+local NOTIFICATIONS_SCRIPT = "::/game_mechanics/notifications/notifications.gs"
 local TOWN_CARGO_SCRIPT = "::/game_mechanics/towns/town_cargo.gs"
 local WORLD, PLAYER = 0, 5
 local LAST_CARGO_ID = 36
@@ -24,7 +25,8 @@ local OPTIONAL = { ["GAME_SCRIPT.state"] = true, ["GAME_SCRIPT.state_native"] = 
 
 -- The scripts that keep engine data in module variables: loaded again for every world.
 local ENGINE_MODULES = {
-  "depots.script.tl", "district_seeds.tl", "held_places_window.script.tl", "timing.tl", "town_card.script.tl", "town_growth.script.tl", "town_label.script.tl",
+  "depots.script.tl", "district_seeds.tl", "held_places_window.script.tl", "stalled_alert_trial.script.tl", "stalled_town.script.tl",
+  "stalled_town.sim.script.tl", "timing.tl", "town_card.script.tl", "town_growth.script.tl", "town_label.script.tl",
   "town_reputation.script.tl", "transport_reader.tl",
 }
 
@@ -207,6 +209,122 @@ function World:addLine(id, opts)
     towns = opts.towns or {}, usage = opts.usage })
 end
 
+-- ---- notifications ----------------------------------------------------------------------------------------------
+-- The base notifications script, as far as our scripts use it. All of it [files], docs/api/notifications.md:
+-- notification_util.tl and notifications.script.tl. That it takes an event at once, not later in the step, is a shortcut.
+
+local function deepEquals(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for k, v in pairs(a) do if not deepEquals(v, b[k]) then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+
+-- The game's own types our scripts send, and what their params must hold.
+local GAME_TYPES = {
+  ["::/game_mechanics/company/company_notification_marketing.script"] = { "townEntity", "totalDurationMs" },
+  ["::/game_mechanics/notifications/types/town_rating_warning_nonperistent.script"] = { "entities", "param" },
+}
+
+-- The `data` of a type's .res.lua. A type of ours must have that file in the mod: for a missing one the game shows an
+-- alert without colour or stored data, which no script of ours wants.
+local function notificationData(name)
+  local file = name:match("^" .. OUR_MOD .. "::/(.*)%.script$")
+  if file == nil then
+    if GAME_TYPES[name] == nil then unrecorded("notification type " .. tostring(name)) end
+    return { guiType = "Info" }
+  end
+  local env = { _ = function(text) return text end,
+    resolve = function(ref) return OUR_MOD .. "::/" .. file:gsub("[^/]*$", "") .. ref end }
+  local chunk = loadfile(LOADER.opts.sourceRoot .. "/" .. file .. ".res.lua", "t", env)
+  if chunk == nil then unrecorded("notification type without a .res.lua: " .. name) end
+  chunk()
+  local res = env.data()
+  if res.type ~= "notification" then unrecorded("notification resource of type " .. tostring(res.type)) end
+  return res.data
+end
+
+-- Runs the type's simulation script, which gets the params and what it returned last time ({} at first).
+local function runSimScript(g, notification)
+  local ref = notificationData(notification.type).simUpdateScript
+  if ref == nil then return end
+  local file, fn = ref:match("::/(.*)@(.*)$")
+  notification.simParams = g:load(file .. ".tl")[fn](notification.params, notification.simParams)
+end
+
+local function addNotification(g, notification)
+  for _, field in ipairs(GAME_TYPES[notification.type] or {}) do
+    if notification.params[field] == nil then unrecorded(notification.type .. " without params." .. field) end
+  end
+  local state = g.notifications
+  state.maxId = state.maxId + 1
+  notification.simParams = {}
+  runSimScript(g, notification)
+  state.history[#state.history + 1] = state.maxId
+  local entry = { timestamp = g.now, notification = notification, expired = false, dismissed = false }
+  state.notifications[state.maxId] = entry
+  return entry
+end
+
+-- `update` is the full list for its type. An alert with the same compareState stays and gets the new params; one that is
+-- no longer listed is cleared, and stays in the log.
+local function updatePersistent(g, update)
+  local state, found = g.notifications, {}
+  for _, id in ipairs(state.history) do
+    local entry = state.notifications[id]
+    if entry.notification.type == update.type and entry.persisting then
+      local kept = false
+      for i, new in ipairs(update.entitiesAndParam) do
+        if new.compareState == nil then unrecorded("updatePersistent without a compareState") end
+        if deepEquals(new.compareState, entry.compareState) then
+          entry.persisting, entry.notification.params = new.entities, { entities = new.entities, param = new.param }
+          found[i], kept = true, true
+          break
+        end
+      end
+      if not kept then entry.persisting, entry.dismissed, entry.expired = nil, true, true end
+    end
+  end
+  for i, new in ipairs(update.entitiesAndParam) do
+    if not found[i] then
+      if #new.entities == 0 then unrecorded("a persistent notification without entities") end
+      local entry = addNotification(g, { type = update.type, params = { entities = new.entities, param = new.param } })
+      entry.persisting, entry.compareState = new.entities, new.compareState
+    end
+  end
+end
+
+-- An event's parameters reach another script as data.
+local function plainData(v, where)
+  if type(v) == "table" then for k, x in pairs(v) do plainData(x, where .. "." .. tostring(k)) end
+  elseif type(v) == "function" or type(v) == "userdata" then unrecorded("a " .. type(v) .. " sent as " .. where) end
+end
+
+local function notificationEvent(g, name, param)
+  plainData(param, name)
+  param = copy(param)
+  if name == "add" then addNotification(g, param)
+  elseif name == "updatePersistent" then updatePersistent(g, param)
+  elseif name == "dismiss" then g.notifications.notifications[param.id].dismissed = true   -- the right click [files]
+  else unrecorded("Notifications/" .. name) end
+end
+World.notificationEvent = notificationEvent
+
+-- The base script's own update: the simulation scripts again, and the alerts that end by themselves.
+function World:updateNotifications()
+  local entity_util = self.modules["::/scripts/entity_util.tl"]
+  for _, id in ipairs(self.notifications.history) do
+    local entry = self.notifications.notifications[id]
+    runSimScript(self, entry.notification)
+    local lasts = entry.notification.autoDismissDuration
+    local ended = lasts ~= nil and self.now >= entry.timestamp + lasts
+    local entities = entry.notification.params.entities or {}
+    local changed = 0
+    for _, ref in ipairs(entities) do if entity_util.entityChanged0(ref) then changed = changed + 1 end end
+    if ended or (#entities > 0 and changed == #entities) then entry.expired, entry.dismissed = true, true end
+  end
+end
+
 -- ---- api --------------------------------------------------------------------------------------------------------
 
 M.ENUM = {
@@ -280,6 +398,7 @@ local function makeApi(g)
   local effects = {
     development = function(c) g.entities[c.e].TOWN.developmentActive = c.active end,
     initial = function(c) g.entities[c.e].TOWN.initialLandUseCapacities = copy(c.v) end,
+    event = function(c) if c.id == "Notifications" then notificationEvent(g, c.name, c.param) end end,
     modifiers = function(c) g.entities[c.e].STOCK_LIST.modifiers = { productivity = c.value } end,
     stockAmount = function(c) g.entities[c.e].stockCounts[c.index] = c.n end,
     -- The construction stays and gets the other file; the building gets its type and level. [game] docs/api/builder-proposals.md
@@ -299,7 +418,23 @@ local function makeApi(g)
     gui = {
       game = { isMapEditor = function() return false end },
       -- Moves the camera to a map position. [game] docs/api/gui-react-plugins.md, "Camera"
-      camera = { setManualCamera = function(at, distance) g.camera = { x = at.x, y = at.y, distance = distance } end },
+      camera = {
+        setManualCamera = function(at, distance) g.camera = { x = at.x, y = at.y, distance = distance } end,
+        followEntity = function(e, jump) g.camera = { entity = data(e, "BOUNDING_VOLUME", "followEntity") and e, jump = jump } end,
+      },
+      -- "selectEntity" selects an entity and opens its window. [files] notification_util.tl
+      fireReactEvent = function(name, param)
+        if name ~= "selectEntity" then unrecorded("fireReactEvent " .. tostring(name)) end
+        g.selected = param.entity
+      end,
+      -- A sound resource gives lists of files. [files] town_rating_warning_nonperistent.script.tl
+      genericRep = {
+        find = function(name) return name end,
+        get = function(name)
+          if name ~= "::/game_mechanics/towns/sound/town_sfx.gres" then unrecorded("gui genericRep " .. tostring(name)) end
+          return { data = strict("town_sfx", { Decline = { "decline" }, Plunge = { "plunge" }, LevelUp = { "level up" } }) }
+        end,
+      },
     },
     type = {
       ComponentType = names([[BASE_EDGE BASE_EDGE_STREET BOUNDING_VOLUME CONSTRUCTION GAME_SCRIPT GAME_TIME INDUSTRY LINE
@@ -350,6 +485,11 @@ local function makeApi(g)
     engine = {
       getComponent = getComponent,
       entityExists = function(e) return g.entities[e] ~= nil end,
+      -- What it does for a removed entity is not recorded: the base functions check entityExists first.
+      getRevision = function(e)
+        if g.entities[e] == nil then unrecorded("getRevision for removed entity " .. tostring(e)) end
+        return { num = { 1, 0, 0 } }
+      end,
       -- Only the types our scripts loop over. The game refuses PERSON_CAPACITY [game] and LINE [inferred: seen through
       -- getEntitiesWithComponent, docs/api/transport-signals.md]. An error in `fn` is logged, and the caller only gets
       -- "std::exception" [game].
@@ -516,6 +656,40 @@ local function makeModules(g)
     if g.entities[e] == nil then return nil end
     return { entity = e, revision = { num = { 1, 0, 0 } } }
   end
+  -- The same with only the first revision number, and the test that goes with it. [files] entity_util.tl
+  function entity_util.makeEntityAndRevision0(e)
+    if not _G.api.engine.entityExists(e) then return nil end
+    return { entity = e, revision = { num = { _G.api.engine.getRevision(e).num[1], 0, 0 } } }
+  end
+  function entity_util.entityChanged0(ref)
+    if not _G.api.engine.entityExists(ref.entity) then return true end
+    return ref.revision.num[1] < _G.api.engine.getRevision(ref.entity).num[1]
+  end
+  function entity_util.getEntityName(e) return _G.api.engine.util.getEntityName(e) end
+
+  -- A click goes to the first entity that still exists. [files] notification_util.tl
+  local function click(refs, stack, dryRun)
+    for _, ref in ipairs(refs) do
+      if not entity_util.entityChanged0(ref) then
+        if not dryRun then
+          _G.api.gui.camera.followEntity(ref.entity, true)
+          _G.api.gui.fireReactEvent("selectEntity", { entity = ref.entity, stack = stack })
+        end
+        return true
+      end
+    end
+    return false
+  end
+  local notification_util = {
+    defaultAutoDismissDurationMs = 1,
+    -- Reads the script's state as another script sees it.
+    externalGetNotificationsState = function()
+      local e = _G.api.engine.system.gameScriptSystem.getEntityForGameScript(NOTIFICATIONS_SCRIPT)
+      return copy(_G.api.engine.getComponent(e, "GAME_SCRIPT").state)
+    end,
+    makeDefaultWouldClick = function(refs) return function() return click(refs, false, true) end end,
+    makeDefaultOnClick = function(refs) return function(stack) return click(refs, stack, false) end end,
+  }
 
   -- [files] town_util.tl, all of it: the arithmetic follows the game's functions.
   local town = { LineUsageRatingMultiplier = 2.0, SeveredConnectionPenalty = 1 / 3, GrowthLevelCacheKey = "growth_level" }
@@ -698,7 +872,7 @@ local function makeModules(g)
     ["::/game_mechanics/towns/town_util.tl"] = strict("town_util", town),
     ["::/game_mechanics/towns/town_cargo_util.tl"] = strict("town_cargo_util", cargo),
     ["::/game_mechanics/towns/towns.script.tl"] = base,
-    ["::/game_mechanics/notifications/notification_util.tl"] = strict("notification_util", { defaultAutoDismissDurationMs = 1 }),
+    ["::/game_mechanics/notifications/notification_util.tl"] = strict("notification_util", notification_util),
     ["::/gui/main/react.lua"] = react,
     ["::/gui/main/builtin.lua"] = strict("builtin", builtin),
     ["::/gui/main/main_mod_button_area.tl"] = strict("main_mod_button_area", { MainModButtonAreaExtension = "MainModButtonAreaExtension" }),
@@ -749,6 +923,8 @@ function M.new()
   g.townsState = newState({ townStates = {}, townEntity2index = {} })
   g.experience = { townState = {} }
   g:addScript(TOWN_CARGO_SCRIPT, { state = g.experience })
+  g.notifications = { notifications = {}, history = {}, maxId = 0 }
+  g:addScript(NOTIFICATIONS_SCRIPT, { state = g.notifications })
   g.modules = makeModules(g)
   _G.api = makeApi(g)
   _G._ = function(text) return text end   -- the game's translation lookup
