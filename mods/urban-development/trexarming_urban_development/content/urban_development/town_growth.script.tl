@@ -39,6 +39,7 @@ local sessionStarted = false
 local tierByCargo : {integer : integer} = {}
 local reported : {string : boolean} = {}
 local ticks = 0
+local roadsLogged : {Engine.Entity : string} = {}   -- per town: the last line logged about its country roads
 local buildingSites : {integer : TownBuildingSite} = {}   -- position and type per building, read once (only a seed's type changes; runStep drops those)
 local supplyRead : {integer : SupplyRead} = {}   -- per town: what was read about its industry, refreshed once a game week
 local densityOn = true   -- the density option, read at every step
@@ -187,7 +188,7 @@ end
 
 local function unlockRoads(s : TownControlState)
   local ok, err = pcall(function() : string
-    local sent, failure = roadLock.unlock(s.lockedRoads)
+    local sent, failure = roadLock.unlock(s.roadLocks)
     if sent > 0 then say(string.format("%s ROADS unlocked %d country road sections", glog.PREFIX, sent)) end
     if failure then problem("unlock", "unlocking a country road failed: " .. failure) end
     return ""
@@ -560,21 +561,19 @@ end
 
 -- ---- country roads ---------------------------------------------------------------------------------------------
 
--- Locks the country roads around a town once, before the first call for it. True when locks were sent: the town is
--- then built for from its next visit. That visit logs how many are still open.
-local function lockRoads(state : GameScriptState<TownControlState>, s : TownControlState, e : Engine.Entity, entry : TownControlEntry) : boolean
-  if entry.roads == 2 then return false end
+-- Locks the country roads around a town that appeared since its last visit. True when locks were sent: the town is then
+-- built for from its next visit. Logs the counts when they change, so the visit after a lock says what is still open.
+local function lockRoads(state : GameScriptState<TownControlState>, s : TownControlState, e : Engine.Entity) : boolean
+  local since = timing.ms()
   local at = entity_util.getPosition(e)
-  local name = api.engine.util.getEntityName(e)
-  if entry.roads == 1 then
-    entry.roads = 2
-    say(string.format("%s ROADS %s: %d country road sections still unlocked", glog.PREFIX, name, #roadLock.open(at.x, at.y, config.ROAD_LOCK_RADIUS)))
-    return false
+  local sent, unlocked, players, failure = roadLock.lock(e, at.x, at.y, config.ROAD_LOCK_RADIUS, s.roadLocks, function() timing.set(state, s) end)
+  local text = string.format("locked %d country road sections, %d others unlocked, %d player owned", sent, unlocked, players)
+  if text ~= roadsLogged[e] then
+    roadsLogged[e] = text
+    say(string.format("%s ROADS %s: %s", glog.PREFIX, api.engine.util.getEntityName(e), text))
   end
-  entry.roads = 1
-  local sent, failure = roadLock.lock(at.x, at.y, config.ROAD_LOCK_RADIUS, s.lockedRoads, function() timing.set(state, s) end)
-  say(string.format("%s ROADS %s: locked %d country road sections", glog.PREFIX, name, sent))
   if failure then problem("lock", "locking a country road failed: " .. failure) end
+  timing.slow("visit-roads", since, e)
   return sent > 0
 end
 
@@ -623,7 +622,7 @@ local function visit(state : GameScriptState<TownControlState>, s : TownControlS
   if vanilla == nil then return end   -- the base script has not seen this town yet; try again next step
   entry.lastMs = ctx.now
   if entry.landUse == nil then entry.landUse = currentLandUse(town) end   -- an entry rebuilt by migrate
-  if lockRoads(state, s, e, entry) then return end
+  if lockRoads(state, s, e) then return end
 
   local buildingList = ctx.buildings[e] or {}
   local buildingsNow = #buildingList
@@ -799,7 +798,7 @@ local function runStep(state : GameScriptState<TownControlState>, now : number)
         initial = copyNumbers(town.initialLandUseCapacities as {number}), landUse = currentLandUse(town), takenAtMs = now, confirmedOff = false,
         xpPending = 0, xpCarry = 0, xpMisses = 0, seedCursor = 0, pendingCalls = 0, buildingsAtCall = 0,
         calls = 0, added = 0, empty = 0, streak = 0, noRoad = 0, lastLogMs = now, steered = 0, unsteered = 0,
-        pendingHeld = 0, held = 0, lastDensityMs = 0, roads = 0,
+        pendingHeld = 0, held = 0, lastDensityMs = 0,
       }
       taken[#taken + 1] = e
     end

@@ -35,8 +35,8 @@ local M : TownControlConfig = {
   MAX_HOPS = 6,
   MAX_CANDIDATES = 120,
 
-  -- Country roads within this many metres of a town's centre are locked when the mod takes the town over, so its
-  -- buildings' calls do not turn them into town streets (road_lock.tl).
+  -- Country roads within this many metres of a town's centre are locked at its visits, so its buildings' calls
+  -- do not turn them into town streets (road_lock.tl).
   ROAD_LOCK_RADIUS = 1500,
 
   -- Where a town builds: the odds of a street segment are its pull to the centre times a factor per want (SUB_TYPES below,

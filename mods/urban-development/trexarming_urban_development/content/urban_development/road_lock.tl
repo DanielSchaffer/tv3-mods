@@ -1,20 +1,29 @@
 -- ENGINE: locks the map's plain country roads around a town, so the town developer does not turn them into town streets
 -- (BaseEdge.roadDevelopmentLocked), and takes those locks off again. The lock is set without player ownership, which is
 -- what the game's Locking Tool adds and what brings upkeep. A script changes a road by building it anew, so the segment
--- gets a new entity; its two nodes stay, and `locked` records the segments by them.
+-- gets a new entity; its two nodes stay, and `locks` records the segments by them: true for one the mod locked, false
+-- for one of those that the player unlocked, which is never locked again.
 -- Only templates that are both `country` and `simBuildable` count: highways, tram track and the bus lane and barrier
 -- roads are `country` only. And only sections that are nobody's are touched: not the player's roads (the Locking Tool's
 -- among them), not roads that belong to a construction, and not roads already locked.
 local M : TownRoadLock = {}
+
+-- What each segment around a town was at the town's last visit: "unlocked" (a plain country road that is left
+-- unlocked), "owned" (one the player owns) or "" (anything else). A cache, by town: a changed road is a new entity, so
+-- a visit reads only the segments that are not in it.
+local known : {Engine.Entity : {Engine.Entity : string}} = {}
 
 local function nodeKey(base : Engine.Component.BaseEdge) : string
   local a, b = base.node0 as integer, base.node1 as integer
   return math.floor(math.min(a, b)) .. ":" .. math.floor(math.max(a, b))
 end
 
-local function nobodys(edge : Engine.Entity) : boolean
-  return api.engine.getComponent(edge, api.type.ComponentType.PLAYER_OWNED) == nil
-    and api.engine.system.streetConnectorSystem.getConstructionEntityForEdge(edge) < 0
+local function owned(edge : Engine.Entity) : boolean
+  return api.engine.getComponent(edge, api.type.ComponentType.PLAYER_OWNED) ~= nil
+end
+
+local function ofConstruction(edge : Engine.Entity) : boolean
+  return api.engine.system.streetConnectorSystem.getConstructionEntityForEdge(edge) >= 0
 end
 
 local function baseOf(edge : Engine.Entity) : Engine.Component.BaseEdge
@@ -22,11 +31,12 @@ local function baseOf(edge : Engine.Entity) : Engine.Component.BaseEdge
 end
 
 -- Builds the same segment again with the lock set or cleared. No build context and not player initiated.
-local function send(edge : Engine.Entity, base : Engine.Component.BaseEdge, value : boolean)
+-- The component getComponent returns is read only; the segment holds a copy of it, which can be written.
+local function send(edge : Engine.Entity, value : boolean)
   local segment = api.type.SegmentAndEntity.new()
   segment.entity = -1 as Engine.Entity
-  base.roadDevelopmentLocked = value
-  segment.comp = base
+  segment.comp = baseOf(edge)
+  segment.comp.roadDevelopmentLocked = value
   segment.type = 0   -- street
   segment.streetEdge = api.engine.getComponent(edge, api.type.ComponentType.BASE_EDGE_STREET) as Engine.Component.BaseEdgeStreet
   local proposal = api.type.SimpleProposal.new()
@@ -40,63 +50,88 @@ local function plainCountry(template : string) : boolean
   return t.country and t.simBuildable
 end
 
--- The plain country road sections within `radius` of (x, y) that are nobody's and not locked.
-function M.open(x : number, y : number, radius : number) : {Engine.Entity}
-  local out : {Engine.Entity} = {}
-  for _, edge in ipairs(api.engine.util.octree.findEntitiesInCircle(api.type.Vec2f.new(x, y), radius, api.type.ComponentType.BASE_EDGE)) do
-    if api.engine.getComponent(edge, api.type.ComponentType.BASE_EDGE_STREET) ~= nil then
-      local base = baseOf(edge)
-      if not base.roadDevelopmentLocked and plainCountry(base.roadTemplate) and nobodys(edge) then
-        out[#out + 1] = edge
-      end
-    end
+-- What a segment is (see `known`), or "new" for one to lock. Brings its record up to date.
+local function look(edge : Engine.Entity, locks : {string : boolean}) : string
+  if api.engine.getComponent(edge, api.type.ComponentType.BASE_EDGE_STREET) == nil then return "" end
+  local base = baseOf(edge)
+  if base.roadDevelopmentLocked then return "" end
+  local key = nodeKey(base)
+  if not plainCountry(base.roadTemplate) then
+    if locks[key] then locks[key] = nil end   -- made a street: locked again if it is made a country road again
+    return ""
   end
-  return out
+  if owned(edge) then return "owned" end
+  if ofConstruction(edge) then return "" end
+  if locks[key] == nil then return "new" end
+  locks[key] = false
+  return "unlocked"
 end
 
--- Locks the open sections around (x, y) that the mod has not locked before (one the player unlocked stays unlocked).
--- `save` runs after they are recorded and before the first is sent, so a lock can always be taken off again.
--- Returns how many were sent and the first error.
-function M.lock(x : number, y : number, radius : number, locked : {string : boolean}, save : function()) : integer, string
+-- Locks the plain country roads around `town` that appeared since its last visit and have no record. `save` runs after
+-- they are recorded and before the first is sent, so a lock can always be taken off again.
+-- Returns how many were sent, how many others are unlocked, how many the player owns, and the first error.
+function M.lock(town : Engine.Entity, x : number, y : number, radius : number, locks : {string : boolean}, save : function()) : integer, integer, integer, string
+  local before, now = known[town] or {}, {} as {Engine.Entity : string}
   local edges : {Engine.Entity} = {}
-  for _, edge in ipairs(M.open(x, y, radius)) do
-    local key = nodeKey(baseOf(edge))
-    if not locked[key] then
-      locked[key] = true
+  local unlocked, players = 0, 0
+  for _, edge in ipairs(api.engine.util.octree.findEntitiesInCircle(api.type.Vec2f.new(x, y), radius, api.type.ComponentType.BASE_EDGE)) do
+    local what = before[edge] or look(edge, locks)
+    if what == "new" then
+      locks[nodeKey(baseOf(edge))] = true
       edges[#edges + 1] = edge
+      what = "unlocked"   -- what it still is at the next visit if the game refuses the lock
+    elseif what == "unlocked" then
+      unlocked = unlocked + 1
+    elseif what == "owned" then
+      players = players + 1
     end
+    now[edge] = what
   end
-  if #edges == 0 then return 0, nil end
+  known[town] = now
+  if #edges == 0 then return 0, unlocked, players, nil end
   save()
   local sent, failure = 0, nil as string
   for _, edge in ipairs(edges) do
-    local ok, err = pcall(function() : string send(edge, baseOf(edge), true); return "" end)
-    if ok then sent = sent + 1 else failure = failure or tostring(err) end
+    local ok, err = pcall(function() : string send(edge, true); return "" end)
+    if ok then
+      sent = sent + 1
+    else
+      locks[nodeKey(baseOf(edge))] = nil
+      failure = failure or tostring(err)
+    end
   end
-  return sent, failure
+  return sent, unlocked, players, failure
 end
 
--- Takes the mod's locks off. A record goes when its section is dealt with; one whose send throws stays for the next try.
--- Returns how many were sent and the first error.
-function M.unlock(locked : {string : boolean}) : integer, string
-  if next(locked) == nil then return 0, nil end
+-- Takes the mod's locks off. A record goes when its section is dealt with, except that of a section the player
+-- unlocked; one whose send throws stays for the next try. Returns how many were sent and the first error.
+function M.unlock(locks : {string : boolean}) : integer, string
+  local keys : {string} = {}
+  for key, ours in pairs(locks) do
+    if ours then keys[#keys + 1] = key end
+  end
+  if #keys == 0 then return 0, nil end
   local node2edges = api.engine.system.streetSystem.getNode2StreetEdgeMap()
   local sent, failure = 0, nil as string
-  local keys : {string} = {}
-  for key, _ in pairs(locked) do keys[#keys + 1] = key end
   for _, key in ipairs(keys) do
     local node = math.floor(tonumber(key:match("^(%d+)"))) as Engine.Entity
     local ok, err = pcall(function() : string
+      local left : boolean = nil
       for _, edge in ipairs(node2edges[node] or {}) do
         local base = baseOf(edge)
-        if base ~= nil and nodeKey(base) == key and base.roadDevelopmentLocked and nobodys(edge) then
-          send(edge, base, false)
-          sent = sent + 1
+        if base ~= nil and nodeKey(base) == key then
+          if not base.roadDevelopmentLocked then
+            if plainCountry(base.roadTemplate) then left = false end
+          elseif not owned(edge) and not ofConstruction(edge) then
+            send(edge, false)
+            sent = sent + 1
+          end
         end
       end
+      locks[key] = left
       return ""
     end)
-    if ok then locked[key] = nil else failure = failure or tostring(err) end
+    if not ok then failure = failure or tostring(err) end
   end
   return sent, failure
 end

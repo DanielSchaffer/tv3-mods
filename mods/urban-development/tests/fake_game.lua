@@ -201,6 +201,21 @@ function World:edgeAt(node)
   end
 end
 
+-- The player changes the segment at the node `node` with a road tool: the same segment with `changes` to its BaseEdge, as
+-- a new entity between the same nodes. [inferred]
+function World:changeEdge(node, changes)
+  for id, c in pairs(self.entities) do
+    if c.BASE_EDGE and c.BASE_EDGE.node0 == node then
+      for k, v in pairs(changes) do c.BASE_EDGE[k] = v end
+      self.entities[id] = nil
+      self.nextEdge = self.nextEdge + 1
+      self.entities[self.nextEdge] = c
+      return
+    end
+  end
+  error("no segment at node " .. node, 2)
+end
+
 -- opts: x, y, lines (ids), overflow, capacity
 function World:addStation(id, opts)
   self:add(id, { STATION = {}, BOUNDING_VOLUME = box(opts.x, opts.y), lines = opts.lines,
@@ -274,10 +289,14 @@ local function makeApi(g)
     return -1   -- [files] the base scripts test for < 0
   end
 
-  -- A road component is a copy, as the engine hands out: changing it changes no road. [inferred]
+  -- A road component refuses writes, with this error. [game]
   local function componentCopy(e, kind)
     local component = getComponent(e, kind)
-    if kind == "BASE_EDGE" and component then return setmetatable(copy(component), getmetatable(component)) end
+    if kind == "BASE_EDGE" and component then
+      return setmetatable({}, { __index = component, source = component, __newindex = function(_, k)
+        error("cannot write to read only member '" .. tostring(k) .. "'", 2)
+      end })
+    end
     return component
   end
   local function command(kind, fields)
@@ -334,7 +353,12 @@ local function makeApi(g)
       StockList = { Modifiers = { new = function() return {} end } },
       EmissionGrid = { Type = { Noise = 0 } },
       enum = copy(M.ENUM),
-      SegmentAndEntity = { new = function() return {} end },
+      -- Setting `comp` copies the component, and the copy can be written. [files] mission/tasks/auto_builder/electrify.tl
+      SegmentAndEntity = { new = function()
+        return setmetatable({}, { __newindex = function(t, k, v)
+          rawset(t, k, k == "comp" and copy(getmetatable(v).source) or v)
+        end })
+      end },
       SimpleProposal = { new = function() return { streetProposal = {} } end },
     },
     util = {

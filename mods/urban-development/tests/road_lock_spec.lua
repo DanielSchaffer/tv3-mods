@@ -31,18 +31,83 @@ fake.case("roads: taking a town over locks the country roads around it and nothi
   eq(w.locked(100), true); eq(w.locked(101), true)
   eq(w.locked(102), false); eq(w.locked(104), false); eq(w.locked(105), false); eq(w.locked(106), false); eq(w.locked(107), false)
   eq(#g:sentOf("road"), 2)
-  ok(g:logged("locked 2 country road sections"))
+  ok(g:logged("locked 2 country road sections, 0 others unlocked, 1 player owned"))
 end)
 
 fake.case("roads: a section the player unlocks is not locked again", function(g)
   local w = setup(g)
   w.step(3)
-  local edge = g:edgeAt(100)
-  edge.roadDevelopmentLocked = false
+  g:changeEdge(100, { roadDevelopmentLocked = false })
   g.entities[1].TOWN.developmentActive = true   -- the town is taken over again
   w.step(4)
   eq(w.locked(100), false)
   eq(#g:sentOf("road"), 2)
+  ok(g:logged("locked 0 country road sections, 1 others unlocked"))
+end)
+
+fake.case("roads: a section the player unlocks is not locked again after growth control was off", function(g)
+  local w = setup(g)
+  w.step(3)
+  g:changeEdge(100, { roadDevelopmentLocked = false })   -- seen by a visit
+  w.step(3)
+  g:changeEdge(101, { roadDevelopmentLocked = false })   -- seen only when the control goes off
+  w.option(false)
+  w.step(2)
+  w.option(true)
+  w.step(4)
+  eq(w.locked(100), false); eq(w.locked(101), false)
+  eq(#g:sentOf("road"), 2)
+end)
+
+fake.case("roads: a street the player makes a country road later is locked at the next visit", function(g)
+  local w = setup(g)
+  w.step(4)
+  eq(w.locked(102), false)
+  g:changeEdge(102, { roadTemplate = "country" })
+  w.step(3)
+  eq(w.locked(102), true)
+  eq(#g:sentOf("road"), 3)
+  ok(g:logged("locked 1 country road sections"))
+end)
+
+fake.case("roads: a locked section made a street and a country road again is locked again", function(g)
+  local w = setup(g)
+  w.step(3)
+  g:changeEdge(100, { roadTemplate = "town", roadDevelopmentLocked = false })
+  w.step(3)
+  g:changeEdge(100, { roadTemplate = "country" })
+  w.step(3)
+  eq(w.locked(100), true)
+end)
+
+fake.case("roads: a visit reads only the segments that changed since the last one", function(g)
+  local w = setup(g)
+  w.step(6)
+  local find, looks = api.res.streetTemplateRep.find, 0
+  api.res.streetTemplateRep.find = function(name) looks = looks + 1; return find(name) end
+  w.step(3)
+  local still = looks
+  g:changeEdge(102, { position0 = { x = 61, y = 0 } })
+  w.step(3)
+  T.eq(looks - still, still + 1)
+end)
+
+fake.case("roads: the game refuses a write to the component of a road", function(g)
+  setup(g)
+  local base = api.engine.getComponent(100, api.type.ComponentType.BASE_EDGE)
+  local fine, err = pcall(function() base.roadDevelopmentLocked = true end)
+  eq(fine, false)
+  ok(err:find("cannot write to read only member 'roadDevelopmentLocked'", 1, true))
+end)
+
+fake.case("roads: a lock that fails to be sent is logged and not recorded", function(g)
+  g.problemsExpected = true
+  local w = setup(g)
+  api.cmd.makeWorldBuildProposalCmd = function() error("refused", 0) end
+  w.step(3)
+  ok(g:logged("locking a country road failed: refused"))
+  eq(next(w.script.state.value.roadLocks), nil)
+  eq(g.entities[1].TOWN.developmentActive, false)
 end)
 
 fake.case("roads: a save that already controls its towns gets the locks", function(g)
@@ -60,7 +125,7 @@ fake.case("roads: turning growth control off unlocks only what the mod locked", 
   eq(w.locked(100), false); eq(w.locked(101), false)
   eq(w.locked(103), true)
   eq(#g:sentOf("road"), 4)
-  eq(next(w.script.state.value.lockedRoads), nil)
+  eq(next(w.script.state.value.roadLocks), nil)
 end)
 
 fake.case("roads: after a script error the roads stay locked", function(g)

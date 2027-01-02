@@ -67,11 +67,11 @@ No script in base sources implements fund checks; insufficient cash is **engine-
 
 ## Changing a road by script
 
-Everything here is read from files; none of it is tried in game.
-
-- No command sets a field of an existing street segment. A script builds it again: a `SimpleProposal` with the segment in `streetProposal.edgesToRemove` and a `SegmentAndEntity` in `edgesToAdd` (`entity = -1`, `comp` the changed `BaseEdge`, `streetEdge` its `BaseEdgeStreet`, `type = 0` for a street), sent with `makeWorldBuildProposalCmd(proposal, nil, false, false)`. The game's `mission/tasks/auto_builder/electrify.tl` changes rail segments this way.
+- No command sets a field of an existing street segment. A script builds it again: a `SimpleProposal` with the segment in `streetProposal.edgesToRemove` and a `SegmentAndEntity` in `edgesToAdd` (`entity = -1`, `comp` the `BaseEdge`, `streetEdge` its `BaseEdgeStreet`, `type = 0` for a street), sent with `makeWorldBuildProposalCmd(proposal, nil, false, false)`. The game's `mission/tasks/auto_builder/electrify.tl` changes rail segments this way (**files**; not tried in game for a street).
+- **Set `comp` first, then change it**: `segment.comp = base; segment.comp.roadDevelopmentLocked = true`. The component that `getComponent` returns refuses the write with `cannot write to read only member 'roadDevelopmentLocked'` (**game**, 2027-01-02). The segment holds its own copy, which `electrify.tl` changes this way (`laneConfigs`, `roadTemplate`, `roadStyle`), and the game program has a setter for `roadDevelopmentLocked` that asks for a writable object (**files**, its disassembly). That this write is accepted for `roadDevelopmentLocked` is not tested in game.
 - The segment gets a new entity. Its nodes are the same ones (**inferred**).
 - `SegmentAndEntity.playerOwned` is optional; left unset, the segment belongs to nobody. With no build context and `playerInitiated` false, no charge is expected (**inferred**).
+- A street the player converts with the road tool should belong to nobody: no script of the game sets the tool's `ownStreet` parameter, which is what would ask for ownership, and only the Locking Tool sets `makePlayerOwnedOnChange` (**files**; what the game program does by default is not tested in game).
 
 ## A station needs a terminal
 
