@@ -201,15 +201,18 @@ fake.case("density wiring: an exempt town has no held-back places", function(g)
   eq(next(heldAt((upgradesAt(g, { landUse = SHORT_OF_HOMES, extraHomes = 0 })))), nil)
 end)
 
+-- Equal neighbours, so that the neighbour rule (neighbours.tl), which has no exemption, holds nothing back.
+local LOW = { [302] = { level = 1 } }
+
 fake.case("density wiring: a small town is exempt", function(g)
-  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, extraHomes = 0 })
+  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, extraHomes = 0, change = LOW })
   eq(by[100], true); eq(by[50], true)
   eq(w.logged("TDENSITY REQUEST"), nil)
   ok(w.logged("TDENSITY TOWN Bootle: exempt, 3 buildings"))
 end)
 
 fake.case("density wiring: the setting turns the rule off", function(g)
-  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, densityOption = 0 })
+  local w, by = upgradesAt(g, { landUse = SHORT_OF_HOMES, densityOption = 0, change = LOW })
   eq(by[100], true); eq(by[50], true)
   eq(w.logged("TDENSITY REQUEST"), nil); eq(w.logged("TDENSITY TOWN"), nil)
   ok(w.logged("the rule is off"))
