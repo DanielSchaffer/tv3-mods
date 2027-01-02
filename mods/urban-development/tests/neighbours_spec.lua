@@ -100,12 +100,15 @@ fake.case("neighbours wiring: a refused site is replaced by another in the same 
 end)
 
 fake.case("neighbours wiring: with every site refused the calls still go out without upgrades, and are not a stall or a missing need", function(g)
-  local entry, sent = town(g, { 0 }, { { 0, 3 } }, { landUse = { 20, 5, 5 } })
+  -- 120 buildings, so the density rule is on: its needs for the tall home (a stop, shops) are not there.
+  local homes = { { 0, 3 } }
+  for i = 1, 119 do homes[#homes + 1] = { 9000 + i, 1 } end
+  local entry, sent = town(g, { 0 }, homes, { landUse = { 20, 5, 5 } })
   eq(#sent, 1); eq(sent[1].upgrades, false)
   eq(entry.refused, 1); eq(entry.held, 0, "not the density rule's"); eq(entry.pendingHeld, 1)
   eq(entry.heldPlaces, "")
   ok(g:logged("TTALL REFUSED El Cerrito at (0,10)"))
-  ok(g:logged("TTALL TOWN El Cerrito: buildings L1=0 L2=0 L3=1 L4=0; 1 more than one level above typical; so far 1 sites refused, 0 requests aimed lower"))
+  ok(g:logged("TTALL TOWN El Cerrito: buildings L1=119 L2=0 L3=1 L4=0; 1 more than one level above typical; so far 1 sites refused, 0 requests aimed lower"))
 end)
 
 fake.case("neighbours wiring: one visit does not ask twice for the same building", function(g)
