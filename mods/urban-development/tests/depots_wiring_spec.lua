@@ -80,7 +80,8 @@ case("a new game without a depot or market runs without errors, and one placed l
   eq(#g:sentOf("owner"), 1)
 end)
 
-case("a delivery before the first update is ignored, and the update after it starts the state", function(g, s)
+case("a delivery before the first running update is ignored, and that update starts the state", function(g, s)
+  s:step(0, 0)   -- a paused update subscribes
   deliver(s, HOME, OTHER, 1)
   deliver(s, WORKS, OTHER, 1)
   s:step(1000)
