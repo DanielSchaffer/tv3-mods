@@ -184,38 +184,46 @@ end
 
 function World:removeIndustry(id) self:remove(id); self:remove(id + 1000) end
 
--- A street segment of no length, its two nodes both its first id. type: 0 normal, 1 bridge, 2 tunnel. opts: country (the
--- template), tram (the tram_new template), locked, owned (by the player), construction (the entity it belongs to).
+-- A street segment of no length. type: 0 normal, 1 bridge, 2 tunnel. opts: country (the template), tram (the tram_new
+-- template), locked, owned (by the player), construction (the entity it belongs to), objects (stops on it), from and to
+-- (its two nodes, both its first id when left out).
 function World:addEdge(id, x, y, kind, opts)
   opts = opts or {}
   local components = self:add(id, {
-    BASE_EDGE = { node0 = id, node1 = id, type = kind or 0, roadDevelopmentLocked = opts.locked or false, position0 = { x = x, y = y },
-      position1 = { x = x, y = y }, roadTemplate = opts.tram and "tram" or opts.country and "country" or "town" },
+    BASE_EDGE = { node0 = opts.from or id, node1 = opts.to or id, type = kind or 0, roadDevelopmentLocked = opts.locked or false,
+      position0 = { x = x, y = y }, position1 = { x = x, y = y }, objects = opts.objects or {},
+      roadTemplate = opts.tram and "tram" or opts.country and "country" or "town" },
     BASE_EDGE_STREET = {}, TRANSPORT_NETWORK = { edges = {} }, BOUNDING_VOLUME = box(x, y),
   })
   if opts.owned then components.PLAYER_OWNED = { player = PLAYER } end
   self.edgeConstructions[id] = opts.construction
 end
 
--- The BaseEdge of the segment at the node `node`, whatever entity it is now.
+-- The BaseEdge of the segment whose first node is `node`, whatever entity it is now.
 function World:edgeAt(node)
   for _, c in pairs(self.entities) do
     if c.BASE_EDGE and c.BASE_EDGE.node0 == node then return c.BASE_EDGE end
   end
 end
 
--- The segment `old` is built anew between the same nodes: as a new entity [inferred], or, with `keepEdgeIds` set, under
--- the same id (ids are reused, seen for buildings) [inferred for roads]. A kept id gets a new revision. [files]
--- engine.d.tl "Keeps track of modifications to entities", not tried in game for roads. Returns the segment's components.
-function World:rebuildEdge(old)
-  local components, id = self.entities[old], old
-  if not self.keepEdgeIds then
-    self.entities[old] = nil
-    self.nextEdge = self.nextEdge + 1
-    id = self.nextEdge
-    self.entities[id] = components
+-- The segments whose lane connections the config of `node` names: all that end there. [game] both end nodes of each
+-- country road looked at had such a config (docs/api/builder-proposals.md)
+function World:edgesOfNode(node)
+  local out = {}
+  for _, e in ipairs(sortedKeys(self.entities)) do
+    local edge = self.entities[e].BASE_EDGE
+    if edge and (edge.node0 == node or edge.node1 == node) then out[#out + 1] = e end
   end
-  self.revisions[id] = (self.revisions[id] or 0) + 1
+  return out
+end
+
+-- The segment `old` is built anew between the same nodes, as a new entity. [game] docs/api/builder-proposals.md
+-- Returns the segment's components.
+function World:rebuildEdge(old)
+  local components = self.entities[old]
+  self.entities[old] = nil
+  self.nextEdge = self.nextEdge + 1
+  self.entities[self.nextEdge] = components
   return components
 end
 
@@ -261,6 +269,16 @@ M.ENUM = {
 
 -- A C++ exception reaches Lua with this text only. [game] docs/api/game-script-lifecycle.md, "Errors inside engine callbacks"
 local function engineException() error("std::exception", 0) end
+
+-- The lane connections of a node's config, with the segment `replaced` under the temporary id -1.
+local function laneConnections(g, node, replaced)
+  local out = {}
+  for i, e in ipairs(g:edgesOfNode(node)) do
+    local id = e == replaced and -1 or e
+    out[i] = { segment0 = id, segment1 = id }
+  end
+  return out
+end
 
 local function makeApi(g)
   local function entity(e)
@@ -331,7 +349,7 @@ local function makeApi(g)
     initial = function(c) g.entities[c.e].TOWN.initialLandUseCapacities = copy(c.v) end,
     modifiers = function(c) g.entities[c.e].STOCK_LIST.modifiers = { productivity = c.value } end,
     stockAmount = function(c) g.entities[c.e].stockCounts[c.index] = c.n end,
-    -- The segment is built anew (see rebuildEdge), not player owned. [inferred]
+    -- The segment is built anew (see rebuildEdge), not player owned, at no charge. [game], the charge [inferred]
     road = function(c)
       local sp = c.p.streetProposal
       for i, old in ipairs(sp.edgesToRemove) do
@@ -417,11 +435,6 @@ local function makeApi(g)
     },
     engine = {
       getComponent = componentCopy,
-      -- Declared as num, three integers. [files] engine.d.tl. Which one changes is not recorded.
-      getRevision = function(e)
-        if g.entities[e] == nil then unrecorded("getRevision for a removed entity") end
-        return { num = { 1 + (g.revisions[e] or 0), 0, 0 } }
-      end,
       entityExists = function(e) return g.entities[e] ~= nil end,
       -- Only the types our scripts loop over. The game refuses PERSON_CAPACITY [game] and LINE [inferred: seen through
       -- getEntitiesWithComponent, docs/api/transport-signals.md]. An error in `fn` is logged, and the caller only gets
@@ -465,6 +478,15 @@ local function makeApi(g)
             local name = file:gsub("%.[^.]*$", "")
             if g.entities[con] == nil or findConstruction(name) < 0 then return nil end
             return { con = con, file = name }
+          end,
+          -- The same segment under the temporary id -1, and the configs of its end nodes naming that id. The segment it
+          -- gives can be written. [game] docs/api/builder-proposals.md
+          replaceSegment = function(e)
+            local edge = g.entities[e].BASE_EDGE
+            if #edge.objects > 0 then unrecorded("replaceSegment for a segment with objects") end
+            local nodes, configs = { edge.node0, edge.node1 ~= edge.node0 and edge.node1 or nil }, {}
+            for i, node in ipairs(nodes) do configs[i] = { entity = node, comp = { laneConnections = laneConnections(g, node, e) } } end
+            return { proposal = { addedSegments = { { entity = -1, comp = copy(edge) } }, nodeConfigsToAdd = configs, nodeConfigsToRemove = nodes } }
           end,
           makeProposalData = function(p)
             if p == nil then unrecorded("makeProposalData(nil)") end
@@ -513,8 +535,10 @@ local function makeApi(g)
           for _, e in ipairs(sortedKeys(g.entities)) do
             local edge = g.entities[e].BASE_EDGE
             if edge then
-              out[edge.node0] = out[edge.node0] or {}
-              table.insert(out[edge.node0], e)
+              for _, node in ipairs({ edge.node0, edge.node1 ~= edge.node0 and edge.node1 or nil }) do
+                out[node] = out[node] or {}
+                table.insert(out[node], e)
+              end
             end
           end
           return out
@@ -563,7 +587,22 @@ local function makeApi(g)
       -- Throws for nil, which refreshConstruction gives when it fails. [game] docs/api/builder-proposals.md
       makeWorldBuildProposalCmd = function(p)
         if p == nil then error("Error decoding argument #2", 0) end
-        return command(p.streetProposal and "road" or "proposal", { p = p })
+        if p.streetProposal == nil then return command("proposal", { p = p }) end
+        -- Throws when a lane connection of an end node would name a segment that is gone. [game] docs/api/builder-proposals.md
+        local sp, gone, configs = p.streetProposal, {}, {}
+        for _, e in ipairs(sp.edgesToRemove) do gone[e] = true end
+        for _, row in ipairs(sp.nodeConfigsToAdd or {}) do configs[row.entity] = row.comp.laneConnections end
+        for _, e in ipairs(sp.edgesToRemove) do
+          local edge = g.entities[e].BASE_EDGE
+          for _, node in ipairs({ edge.node0, edge.node1 }) do
+            for _, c in ipairs(configs[node] or laneConnections(g, node)) do
+              if gone[c.segment0] or c.segment0 >= 0 and g.entities[c.segment0] == nil then
+                error("Assertion `false && \"lc.segment0 not found\"' failed", 0)
+              end
+            end
+          end
+        end
+        return command("road", { p = p })
       end,
       -- Adds values to an entity's log book, which the town card reads. The base growth script calls it [files]; whether
       -- a mod script may has not been tested in game.
@@ -823,7 +862,7 @@ function M.new()
     entities = {}, scripts = {}, sent = {}, log = {}, searches = {}, usageReads = 0, baseCalls = {}, now = 0, updateCount = 0,
     balance = 1000, modParams = { [""] = {}, [OUR_MOD] = {} }, constructions = {}, lineProblems = {},
     cargoIds = strict("cargo type", {}), expBaseTownLevel = 1000,
-    noiseRating = 1, deliveryLevel = 3, severed = {}, refuseProposals = false, edgeConstructions = {}, nextEdge = 70000, revisions = {},
+    noiseRating = 1, deliveryLevel = 3, severed = {}, refuseProposals = false, edgeConstructions = {}, nextEdge = 70000,
     refuse = function() return false end,   -- (kind, entity, active): whether a command throws
     uiStates = {}, stateIndex = 0,
   }, World)

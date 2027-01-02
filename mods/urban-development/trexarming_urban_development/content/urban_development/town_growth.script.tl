@@ -40,7 +40,6 @@ local sessionStarted = false
 local tierByCargo : {integer : integer} = {}
 local reported : {string : boolean} = {}
 local ticks = 0
-local roadsLogged : {Engine.Entity : string} = {}   -- per town: the last line logged about its country roads
 local buildingSites : {integer : TownBuildingSite} = {}   -- position and type per building, read once (only a seed's type changes; runStep drops those)
 local supplyRead : {integer : SupplyRead} = {}   -- per town: what was read about its industry, refreshed once a game week
 local densityOn = true   -- the density option, read at every step
@@ -205,8 +204,10 @@ end
 
 local function unlockRoads(s : TownControlState)
   local ok, err = pcall(function() : string
-    local sent, failure = roadLock.unlock(s.roadLocks)
-    if sent > 0 then say(string.format("%s ROADS unlocked %d country road sections", glog.PREFIX, sent)) end
+    local sent, failed, waiting, failure = roadLock.unlock(s.roadLocks)
+    if sent > 0 then
+      say(string.format("%s ROADS unlocked %d country road sections, %d failed, %d left locked with stops or other objects", glog.PREFIX, sent, failed, waiting))
+    end
     if failure then problem("unlock", "unlocking a country road failed: " .. failure) end
     return ""
   end)
@@ -626,20 +627,34 @@ end
 
 -- ---- country roads ---------------------------------------------------------------------------------------------
 
+local function balance() : string
+  return tostring(api.engine.util.finance.getPlayersBalance(api.engine.util.getPlayer()))
+end
+
 -- Locks the country roads around a town that appeared since its last visit. True when locks were sent: the town is then
--- built for from its next visit. Logs the counts when they change, so the visit after a lock says what is still open.
-local function lockRoads(state : GameScriptState<TownControlState>, s : TownControlState, e : Engine.Entity) : boolean
+-- built for from its next visit. Logs every batch and every locked road that changed, and the counts when they change.
+local function lockRoads(state : GameScriptState<TownControlState>, s : TownControlState, e : Engine.Entity, entry : TownControlEntry) : boolean
   local since = timing.ms()
   local at = entity_util.getPosition(e)
-  local sent, unlocked, players, failure = roadLock.lock(e, at.x, at.y, config.ROAD_LOCK_RADIUS, s.roadLocks, function() timing.set(state, s) end)
-  local text = string.format("locked %d country road sections, %d others unlocked, %d player owned", sent, unlocked, players)
-  if text ~= roadsLogged[e] then
-    roadsLogged[e] = text
-    say(string.format("%s ROADS %s: %s", glog.PREFIX, api.engine.util.getEntityName(e), text))
+  local before = balance()
+  local r = roadLock.lock(at.x, at.y, config.ROAD_LOCK_RADIUS, s.roadLocks, function() timing.set(state, s) end)
+  local ms = timing.ms() - since
+  local prefix = string.format("%s ROADS %s:", glog.PREFIX, api.engine.util.getEntityName(e))
+  for _, text in ipairs(r.changed) do say(prefix .. " CHANGED a section the mod had locked: " .. text) end
+  entry.roadChanges = (entry.roadChanges or 0) + #r.changed
+  if r.sent + r.failed > 0 then
+    say(string.format("%s BATCH locked %d country road sections in %.0f ms, %d failed, %d not locked right after; balance before %s, after %s",
+      prefix, r.sent, ms, r.failed, r.missing, before, balance()))
   end
-  if failure then problem("lock", "locking a country road failed: " .. failure) end
+  local counts = string.format("%d still locked, %d template changes so far; not locked: %d with stops or other objects, %d unlocked by the player, %d refused, %d player owned",
+    r.held, entry.roadChanges, r.objects, r.unlocked, r.refused, r.owned)
+  if counts ~= entry.roadsLogged then
+    entry.roadsLogged = counts
+    say(prefix .. " " .. counts)
+  end
+  if r.err then problem("lock", "locking a country road failed: " .. r.err) end
   timing.slow("visit-roads", since, e)
-  return sent > 0
+  return r.sent > 0
 end
 
 -- ---- experience ------------------------------------------------------------------------------------------------
@@ -691,7 +706,7 @@ local function visit(state : GameScriptState<TownControlState>, s : TownControlS
   if vanilla == nil then return end   -- the base script has not seen this town yet; try again next step
   entry.lastMs = ctx.now
   if entry.landUse == nil then entry.landUse = currentLandUse(town) end   -- an entry rebuilt by migrate
-  if lockRoads(state, s, e) then return end
+  if lockRoads(state, s, e, entry) then return end
 
   local buildingList = ctx.buildings[e] or {}
   local buildingsNow = #buildingList

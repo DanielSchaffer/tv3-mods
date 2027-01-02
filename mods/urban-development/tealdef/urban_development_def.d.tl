@@ -216,6 +216,8 @@ global record TownControlEntry
 	refused : integer           -- sites where no building may rise above its neighbours (neighbours.tl); not a missing need
 	aimed : integer             -- requests sent to a lower building beside one that may not rise
 	lastLevelsMs : number       -- game time of the last TTALL TOWN line in the log
+	roadChanges : integer       -- template changes seen on country roads the mod had locked; nil for none
+	roadsLogged : string        -- the last counts logged about its country roads
 	heldPlaces : string         -- the places the density rule holds back (held_places.tl); nil until the first visit that looks
 end
 
@@ -323,12 +325,25 @@ global record TownControlState
 	usageMs : number        -- game time of the last stop sample (the gate for the one copy that samples)
 	searchCursor : integer  -- which controlled town the next sample searches around
 	topUpBroken : boolean
-	roadLocks : {string : boolean}   -- country road sections by their two nodes "low:high": true locked by the mod, false unlocked by the player since
+	roadLocks : {string : string}   -- country road sections by their two nodes "low:high": the template of one the mod locked, "" one the player unlocked since, "failed" one the game refused
 end
 
 global record TownRoadLock
-	lock : function(town : Engine.Entity, x : number, y : number, radius : number, locks : {string : boolean}, save : function()) : integer, integer, integer, string
-	unlock : function(locks : {string : boolean}) : integer, string
+	-- What a visit found and did; the counts other than sent, failed and missing are of sections it left as they were.
+	record Visit
+		sent : integer        -- lock commands that did not throw
+		failed : integer      -- lock commands that threw
+		missing : integer     -- of those sent, the sections not locked right after
+		held : integer        -- locked by the mod at an earlier visit, and still locked country roads
+		objects : integer     -- not locked because of a stop or another object on them
+		unlocked : integer    -- unlocked since the mod locked them
+		refused : integer     -- failed at an earlier visit
+		owned : integer       -- the player's
+		changed : {string}    -- a text for each section the mod locked whose template is another one now
+		err : string          -- the first error
+	end
+	lock : function(x : number, y : number, radius : number, locks : {string : string}, save : function()) : Visit
+	unlock : function(locks : {string : string}) : integer, integer, integer, string
 end
 
 global record TownControlStateLogic

@@ -33,10 +33,6 @@ end
 global record Engine
 	type Entity = integer
 
-	record Revision
-		num : {integer, integer, integer}
-	end
-
 	record Component
 		record Town
 			developmentActive : boolean
@@ -63,6 +59,7 @@ global record Engine
 		end
 
 		record BaseEdge
+			objects : {any}
 			node0 : Engine.Entity
 			node1 : Engine.Entity
 			position0 : Vec3f
@@ -71,9 +68,6 @@ global record Engine
 			roadTemplate : string
 			type : BaseEdgeType
 			distance : number
-		end
-
-		record BaseEdgeStreet
 		end
 
 		record LineVehicleInfo
@@ -229,21 +223,18 @@ end
 global record SegmentAndEntity
 	entity : Engine.Entity
 	comp : Engine.Component.BaseEdge
-	type : integer
-	streetEdge : Engine.Component.BaseEdgeStreet
 end
 
 global record StreetProposal
 	edgesToRemove : {Engine.Entity}
 	edgesToAdd : {SegmentAndEntity}
+	addedSegments : {SegmentAndEntity}
+	nodeConfigsToAdd : {any}
+	nodeConfigsToRemove : {Engine.Entity}
 end
 
 global record SimpleProposal
 	streetProposal : StreetProposal
-end
-
-global record ApiTypeSegmentAndEntity
-	new : function() : SegmentAndEntity
 end
 
 global record ApiTypeSimpleProposal
@@ -251,7 +242,6 @@ global record ApiTypeSimpleProposal
 end
 
 global record ApiType
-	SegmentAndEntity : ApiTypeSegmentAndEntity
 	SimpleProposal : ApiTypeSimpleProposal
 	Clock : Clock
 	StockList : ApiTypeStockList
@@ -324,12 +314,14 @@ global record ProposalData
 end
 
 global record Proposal
+	proposal : StreetProposal
 	data : table
 end
 
 global record ApiUtilProposal
 	refreshConstruction : function(Engine.Entity, string) : Proposal
 	makeProposalData : function(Proposal) : ProposalData
+	replaceSegment : function(Engine.Entity) : Proposal
 end
 
 global record ApiUtilFinance
@@ -410,7 +402,6 @@ global record ApiEngine
 	system : ApiEngineSystem
 	config : ApiEngineConfig
 	getComponent : function(Engine.Entity, integer) : any
-	getRevision : function(Engine.Entity) : Engine.Revision
 	entityExists : function(Engine.Entity) : boolean
 	forEachEntityWithComponent : function(function(Engine.Entity), integer)
 	getEntitiesWithComponent : function(integer) : {Engine.Entity}
