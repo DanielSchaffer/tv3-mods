@@ -24,7 +24,7 @@ local OPTIONAL = { ["GAME_SCRIPT.state"] = true, ["GAME_SCRIPT.state_native"] = 
 
 -- The scripts that keep engine data in module variables: loaded again for every world.
 local ENGINE_MODULES = {
-  "depots.script.tl", "district_seeds.tl", "held_places_window.script.tl", "timing.tl", "town_card.script.tl", "town_growth.script.tl", "town_label.script.tl",
+  "depots.script.tl", "district_seeds.tl", "road_lock.tl", "held_places_window.script.tl", "timing.tl", "town_card.script.tl", "town_growth.script.tl", "town_label.script.tl",
   "town_reputation.script.tl", "transport_reader.tl",
 }
 
@@ -184,13 +184,60 @@ end
 
 function World:removeIndustry(id) self:remove(id); self:remove(id + 1000) end
 
--- A street segment of no length. type: 0 normal, 1 bridge, 2 tunnel.
-function World:addEdge(id, x, y, kind)
-  self:add(id, {
-    BASE_EDGE = { node0 = id, node1 = id, type = kind or 0, roadDevelopmentLocked = false, position0 = { x = x, y = y },
-      position1 = { x = x, y = y } },
+-- A street segment of no length. type: 0 normal, 1 bridge, 2 tunnel. opts: country (the template), tram (the tram_new
+-- template), locked, owned (by the player), construction (the entity it belongs to), objects (stops on it), from and to
+-- (its two nodes, both its first id when left out).
+function World:addEdge(id, x, y, kind, opts)
+  opts = opts or {}
+  local components = self:add(id, {
+    BASE_EDGE = { node0 = opts.from or id, node1 = opts.to or id, type = kind or 0, roadDevelopmentLocked = opts.locked or false,
+      position0 = { x = x, y = y }, position1 = { x = x, y = y }, objects = opts.objects or {},
+      roadTemplate = opts.tram and "tram" or opts.country and "country" or "town" },
     BASE_EDGE_STREET = {}, TRANSPORT_NETWORK = { edges = {} }, BOUNDING_VOLUME = box(x, y),
   })
+  if opts.owned then components.PLAYER_OWNED = { player = PLAYER } end
+  self.edgeConstructions[id] = opts.construction
+end
+
+-- The BaseEdge of the segment whose first node is `node`, whatever entity it is now.
+function World:edgeAt(node)
+  for _, c in pairs(self.entities) do
+    if c.BASE_EDGE and c.BASE_EDGE.node0 == node then return c.BASE_EDGE end
+  end
+end
+
+-- The segments whose lane connections the config of `node` names: all that end there. [game] both end nodes of each
+-- country road looked at had such a config (docs/api/builder-proposals.md)
+function World:edgesOfNode(node)
+  local out = {}
+  for _, e in ipairs(sortedKeys(self.entities)) do
+    local edge = self.entities[e].BASE_EDGE
+    if edge and (edge.node0 == node or edge.node1 == node) then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- The segment `old` is built anew between the same nodes, as a new entity. [game] docs/api/builder-proposals.md
+-- Returns the segment's components.
+function World:rebuildEdge(old)
+  local components = self.entities[old]
+  self.entities[old] = nil
+  self.nextEdge = self.nextEdge + 1
+  self.entities[self.nextEdge] = components
+  return components
+end
+
+-- The player changes the segment at the node `node` with a road tool: the same segment with `changes` to its BaseEdge.
+-- [inferred]
+function World:changeEdge(node, changes)
+  for id, c in pairs(self.entities) do
+    if c.BASE_EDGE and c.BASE_EDGE.node0 == node then
+      for k, v in pairs(changes) do c.BASE_EDGE[k] = v end
+      self:rebuildEdge(id)
+      return
+    end
+  end
+  error("no segment at node " .. node, 2)
 end
 
 -- opts: x, y, lines (ids), overflow, capacity
@@ -222,6 +269,16 @@ M.ENUM = {
 
 -- A C++ exception reaches Lua with this text only. [game] docs/api/game-script-lifecycle.md, "Errors inside engine callbacks"
 local function engineException() error("std::exception", 0) end
+
+-- The lane connections of a node's config, with the segment `replaced` under the temporary id -1.
+local function laneConnections(g, node, replaced)
+  local out = {}
+  for i, e in ipairs(g:edgesOfNode(node)) do
+    local id = e == replaced and -1 or e
+    out[i] = { segment0 = id, segment1 = id }
+  end
+  return out
+end
 
 local function makeApi(g)
   local function entity(e)
@@ -266,6 +323,16 @@ local function makeApi(g)
     return -1   -- [files] the base scripts test for < 0
   end
 
+  -- A road component refuses writes, with this error. [game]
+  local function componentCopy(e, kind)
+    local component = getComponent(e, kind)
+    if kind == "BASE_EDGE" and component then
+      return setmetatable({}, { __index = component, source = component, __newindex = function(_, k)
+        error("cannot write to read only member '" .. tostring(k) .. "'", 2)
+      end })
+    end
+    return component
+  end
   local function command(kind, fields)
     fields.kind = kind
     return fields
@@ -282,6 +349,13 @@ local function makeApi(g)
     initial = function(c) g.entities[c.e].TOWN.initialLandUseCapacities = copy(c.v) end,
     modifiers = function(c) g.entities[c.e].STOCK_LIST.modifiers = { productivity = c.value } end,
     stockAmount = function(c) g.entities[c.e].stockCounts[c.index] = c.n end,
+    -- The segment is built anew (see rebuildEdge), not player owned, at no charge. [game], the charge [inferred]
+    road = function(c)
+      local sp = c.p.streetProposal
+      for i, old in ipairs(sp.edgesToRemove) do
+        g:rebuildEdge(old).BASE_EDGE = copy(sp.edgesToAdd[i].comp)
+      end
+    end,
     -- The construction stays and gets the other file; the building gets its type and level. [game] docs/api/builder-proposals.md
     proposal = function(c)
       if g.refuseProposals then return end
@@ -303,12 +377,19 @@ local function makeApi(g)
     },
     type = {
       ComponentType = names([[BASE_EDGE BASE_EDGE_STREET BOUNDING_VOLUME CONSTRUCTION GAME_SCRIPT GAME_TIME INDUSTRY LINE
-        PERSON_CAPACITY SIM_CARGO SIM_PERSON STATION STOCK_LIST TOWN TOWN_BUILDING TRANSPORT_NETWORK TRANSPORT_VEHICLE]]),
+        PERSON_CAPACITY PLAYER_OWNED SIM_CARGO SIM_PERSON STATION STOCK_LIST TOWN TOWN_BUILDING TRANSPORT_NETWORK TRANSPORT_VEHICLE]]),
       Vec2f = { new = function(x, y) return { x = x, y = y } end },
       Clock = { new = function() return { getTime = function() return 0 end } end },   -- microseconds [game]
       StockList = { Modifiers = { new = function() return {} end } },
       EmissionGrid = { Type = { Noise = 0 } },
       enum = copy(M.ENUM),
+      -- Setting `comp` copies the component, and the copy can be written. [files] mission/tasks/auto_builder/electrify.tl
+      SegmentAndEntity = { new = function()
+        return setmetatable({}, { __newindex = function(t, k, v)
+          rawset(t, k, k == "comp" and copy(getmetatable(v).source) or v)
+        end })
+      end },
+      SimpleProposal = { new = function() return { streetProposal = {} } end },
     },
     util = {
       toStringPercent = function(v) return math.floor(v * 100 + 0.5) .. "%" end,
@@ -317,6 +398,11 @@ local function makeApi(g)
       formatDate = function(date) return date end,
     },
     res = {
+      -- `country` marks country road, highway and tram_new templates; of those, only the plain country roads are
+      -- `simBuildable`. [files] the street templates
+      streetTemplateRep = { find = function(name) return name end, get = function(name)
+        return { country = name == "country" or name == "tram", simBuildable = name ~= "tram" }
+      end },
       getBaseConfig = function()
         return { economyId = "economy", economy = { townDevelopment = { townGrowthMinDistrictFraction = 0 } } }
       end,
@@ -348,7 +434,7 @@ local function makeApi(g)
       },
     },
     engine = {
-      getComponent = getComponent,
+      getComponent = componentCopy,
       entityExists = function(e) return g.entities[e] ~= nil end,
       -- Only the types our scripts loop over. The game refuses PERSON_CAPACITY [game] and LINE [inferred: seen through
       -- getEntitiesWithComponent, docs/api/transport-signals.md]. An error in `fn` is logged, and the caller only gets
@@ -393,6 +479,15 @@ local function makeApi(g)
             if g.entities[con] == nil or findConstruction(name) < 0 then return nil end
             return { con = con, file = name }
           end,
+          -- The same segment under the temporary id -1, and the configs of its end nodes naming that id. The segment it
+          -- gives can be written. [game] docs/api/builder-proposals.md
+          replaceSegment = function(e)
+            local edge = g.entities[e].BASE_EDGE
+            if #edge.objects > 0 then unrecorded("replaceSegment for a segment with objects") end
+            local nodes, configs = { edge.node0, edge.node1 ~= edge.node0 and edge.node1 or nil }, {}
+            for i, node in ipairs(nodes) do configs[i] = { entity = node, comp = { laneConnections = laneConnections(g, node, e) } } end
+            return { proposal = { addedSegments = { { entity = -1, comp = copy(edge) } }, nodeConfigsToAdd = configs, nodeConfigsToRemove = nodes } }
+          end,
           makeProposalData = function(p)
             if p == nil then unrecorded("makeProposalData(nil)") end
             return { errorState = { critical = true, messages = { "Collision" }, warnings = {} } }
@@ -435,7 +530,21 @@ local function makeApi(g)
         gameScriptSystem = { getEntityForGameScript = function(name)
           return g.scripts[name] or unrecorded("getEntityForGameScript(" .. tostring(name) .. ")")
         end },
-        streetSystem = { getNode2StreetEdgeMap = function() return {} end },
+        streetSystem = { getNode2StreetEdgeMap = function()
+          local out = {}
+          for _, e in ipairs(sortedKeys(g.entities)) do
+            local edge = g.entities[e].BASE_EDGE
+            if edge then
+              for _, node in ipairs({ edge.node0, edge.node1 ~= edge.node0 and edge.node1 or nil }) do
+                out[node] = out[node] or {}
+                table.insert(out[node], e)
+              end
+            end
+          end
+          return out
+        end },
+        -- Negative for a road of no construction. [files] view_manager_util.tl, mission_savegame_util.tl
+        streetConnectorSystem = { getConstructionEntityForEdge = function(e) return g.edgeConstructions[e] or -1 end },
         townBuildingSystem = { getTown2BuildingMap = function()
           local out = {}
           for _, e in ipairs(sortedKeys(g.entities)) do
@@ -478,7 +587,22 @@ local function makeApi(g)
       -- Throws for nil, which refreshConstruction gives when it fails. [game] docs/api/builder-proposals.md
       makeWorldBuildProposalCmd = function(p)
         if p == nil then error("Error decoding argument #2", 0) end
-        return command("proposal", { p = p })
+        if p.streetProposal == nil then return command("proposal", { p = p }) end
+        -- Throws when a lane connection of an end node would name a segment that is gone. [game] docs/api/builder-proposals.md
+        local sp, gone, configs = p.streetProposal, {}, {}
+        for _, e in ipairs(sp.edgesToRemove) do gone[e] = true end
+        for _, row in ipairs(sp.nodeConfigsToAdd or {}) do configs[row.entity] = row.comp.laneConnections end
+        for _, e in ipairs(sp.edgesToRemove) do
+          local edge = g.entities[e].BASE_EDGE
+          for _, node in ipairs({ edge.node0, edge.node1 }) do
+            for _, c in ipairs(configs[node] or laneConnections(g, node)) do
+              if gone[c.segment0] or c.segment0 >= 0 and g.entities[c.segment0] == nil then
+                error("Assertion `false && \"lc.segment0 not found\"' failed", 0)
+              end
+            end
+          end
+        end
+        return command("road", { p = p })
       end,
       -- Adds values to an entity's log book, which the town card reads. The base growth script calls it [files]; whether
       -- a mod script may has not been tested in game.
@@ -738,7 +862,7 @@ function M.new()
     entities = {}, scripts = {}, sent = {}, log = {}, searches = {}, usageReads = 0, baseCalls = {}, now = 0, updateCount = 0,
     balance = 1000, modParams = { [""] = {}, [OUR_MOD] = {} }, constructions = {}, lineProblems = {},
     cargoIds = strict("cargo type", {}), expBaseTownLevel = 1000,
-    noiseRating = 1, deliveryLevel = 3, severed = {}, refuseProposals = false,
+    noiseRating = 1, deliveryLevel = 3, severed = {}, refuseProposals = false, edgeConstructions = {}, nextEdge = 70000,
     refuse = function() return false end,   -- (kind, entity, active): whether a command throws
     uiStates = {}, stateIndex = 0,
   }, World)

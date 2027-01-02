@@ -59,6 +59,7 @@ global record Engine
 		end
 
 		record BaseEdge
+			objects : {any}
 			node0 : Engine.Entity
 			node1 : Engine.Entity
 			position0 : Vec3f
@@ -153,6 +154,7 @@ global record ApiTypeComponentType
 	BASE_EDGE_STREET : integer
 	TOWN_BUILDING : integer
 	STOCK_LIST : integer
+	PLAYER_OWNED : integer
 	PERSON_CAPACITY : integer
 	SIM_CARGO : integer
 	SIM_PERSON : integer
@@ -218,7 +220,29 @@ global record ApiTypeStockList
 	Modifiers : ApiTypeStockListModifiers
 end
 
+global record SegmentAndEntity
+	entity : Engine.Entity
+	comp : Engine.Component.BaseEdge
+end
+
+global record StreetProposal
+	edgesToRemove : {Engine.Entity}
+	edgesToAdd : {SegmentAndEntity}
+	addedSegments : {SegmentAndEntity}
+	nodeConfigsToAdd : {any}
+	nodeConfigsToRemove : {Engine.Entity}
+end
+
+global record SimpleProposal
+	streetProposal : StreetProposal
+end
+
+global record ApiTypeSimpleProposal
+	new : function() : SimpleProposal
+end
+
 global record ApiType
+	SimpleProposal : ApiTypeSimpleProposal
 	Clock : Clock
 	StockList : ApiTypeStockList
 	ComponentType : ApiTypeComponentType
@@ -290,12 +314,14 @@ global record ProposalData
 end
 
 global record Proposal
+	proposal : StreetProposal
 	data : table
 end
 
 global record ApiUtilProposal
 	refreshConstruction : function(Engine.Entity, string) : Proposal
 	makeProposalData : function(Proposal) : ProposalData
+	replaceSegment : function(Engine.Entity) : Proposal
 end
 
 global record ApiUtilFinance
@@ -351,7 +377,12 @@ global record ApiSimEntityAtStockSystem
 	getStockCount : function(Engine.Entity, integer) : integer
 end
 
+global record ApiStreetConnectorSystem
+	getConstructionEntityForEdge : function(Engine.Entity) : Engine.Entity
+end
+
 global record ApiEngineSystem
+	streetConnectorSystem : ApiStreetConnectorSystem
 	simEntityAtStockSystem : ApiSimEntityAtStockSystem
 	emissionGridSystem : ApiEmissionGridSystem
 	lineSystem : ApiLineSystem
@@ -388,7 +419,7 @@ global record ApiCmd
 	makeTownSetDevelopmentActiveCmd : function(Engine.Entity, boolean) : any
 	makeTownSetInitialLandUseCapacitiesCmd : function(Engine.Entity, {integer}) : any
 	makeTownUpdateCargoNeedsCmd : function(Engine.Entity, {{integer}}, boolean) : any
-	makeWorldBuildProposalCmd : function(Proposal, any, boolean, boolean) : any
+	makeWorldBuildProposalCmd : function(any, any, boolean, boolean) : any
 	makeTownDevelopAtCmd : function(Vec2f, boolean, boolean) : any
 	makeScriptingSendEventCmd : function(string, string, string, any) : any
 	makeJournalLogEntryCmd : function(Engine.Entity, {{string, integer, boolean}}) : any
@@ -477,7 +508,18 @@ global record ApiResConstructionRep
 	getAll : function(boolean) : {integer : string}
 end
 
+global record StreetTemplate
+	country : boolean
+	simBuildable : boolean
+end
+
+global record ApiResStreetTemplateRep
+	find : function(string) : integer
+	get : function(integer) : StreetTemplate
+end
+
 global record ApiRes
+	streetTemplateRep : ApiResStreetTemplateRep
 	constructionRep : ApiResConstructionRep
 	modelRep : ApiResModelRep
 	genericRep : ApiResGenericRep

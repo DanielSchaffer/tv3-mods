@@ -65,6 +65,20 @@ No script in base sources implements fund checks; insufficient cash is **engine-
 - **`proposal.makeProposalData(proposal).errorState` tells why a swap was refused** (**files**).
 - **`refreshConstruction` has no argument for params** (**files**). A town building's stocks are made from `params.cargoTypes`, one input stock per entry (`townbuildingutil.lua`), and `makeTownUpdateCargoNeedsCmd(town, needs, true)` "updates all buildings immediately" (`cmd.d.tl`) (**files**). Sending a town the needs it already has gave each of four swapped buildings the town's cargo list and input stocks for its new type within a day; the town's own nearest building of that type kept its cargo list in all four (**game**, 2026-12-30, by Daniel). Other buildings were not compared.
 
+## Changing a road by script
+
+- No command sets a field of an existing street segment: a script builds the segment again (**files**). `api.engine.util.proposal.replaceSegment(segment)` makes the proposal for that.
+- **What locks and unlocks an existing road** (**game**, 2027-01-02, one country road section with a lane config on both end nodes): take `made = replaceSegment(segment).proposal`, set `made.addedSegments[1].comp.roadDevelopmentLocked`, and send a new `SimpleProposal` whose `streetProposal` has `edgesToAdd = made.addedSegments`, `edgesToRemove = { segment }`, and `nodeConfigsToAdd` and `nodeConfigsToRemove` from `made`, with `makeWorldBuildProposalCmd(proposal, nil, false, false)`. The section kept its template and its two nodes, had no owner, and got a new entity id. One command took 3 to 4 ms.
+- **A segment built by hand is refused when the end nodes' lane connections still name the old one** (**game**, 2027-01-02, all 147 tries): a `SegmentAndEntity` with `entity = -1` and no node configs. `makeWorldBuildProposalCmd` throws before anything is sent, and the log has `Assertion 'false && "lc.segment0 not found"' failed` and the same for `segment1`. That the unchanged `laneConnections` of the nodes are the cause is **inferred**; `replaceSegment` gives node configs that go with the new segment.
+- **The component that `getComponent` returns is read only**: `cannot write to read only member 'roadDevelopmentLocked'` (**game**, 2027-01-02). The copy a `SegmentAndEntity` holds can be written (**game**).
+- `BaseNodeConfig.userModifiedLaneConnections` is declared, but writing it on a new one throws `no writable member 'userModifiedLaneConnections'` (**game**, 2027-01-02).
+- **The template's `initiallyLocked` locked nothing** (**game**, 2027-01-02): set at load on the six plain country road templates, none of a new map's 527 country road sections started locked, `replaceSegment`'s copy was not locked, and neither were two streets the player made country roads. It is documented as the lock's first value "when built by the player" (`type.d.tl`, **files**).
+- Segments with objects on them (`BaseEdge.objects`: stops, signals) have not been rebuilt this way in game.
+- `api.engine.getRevision(entity)` does not tell a rebuilt segment from the old one: the new entity had the old one's revision in one of three rebuilds (**game**, 2027-01-02).
+- Two segments that share a node have to be changed one after the other, each proposal made after the command before it was sent, as the node's config names both (**inferred**). Commands a game script sends take effect at once (`cmd.d.tl`, **files**; from `handleEvent` the callback ran before `sendCommand` returned, **game**).
+- No charge is expected with no build context and `playerInitiated` false (**inferred**). The balance changed by -168778 around one lock and by 0 around the unlock, with a loan running (**game**), so the lock's own cost is not known.
+- A street the player made a country road with the road tool has no owner and no lock (**game**, 2027-01-02, two sections).
+
 ## A station needs a terminal
 
 - **A construction with a station subconstruction that has no terminals crashes the game when placed** (**game**, 2026-12-28): `Assertion '!subconstruction.station->terminals.empty()' failed` (`create_proposal_data.cpp`).
